@@ -1,0 +1,43 @@
+{
+  "name": "nadesyncko",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "A polished desktop companion for an embedded Syncthing daemon",
+  "scripts": {
+    "dev": "vite --port 1479 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 1479",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "tauri": "tauri",
+    "msvc": "node scripts/msvc.mjs",
+    "dev:app": "npm run msvc -- npm run tauri -- dev",
+    "build:app": "npm run msvc -- npm run tauri -- build --bundles nsis",
+    "test:rust": "npm run msvc -- cargo test --manifest-path src-tauri/Cargo.toml",
+    "build:signed": "node scripts/build-signed.mjs",
+    "bump": "node scripts/bump-version.mjs",
+    "gen:updater-key": "node scripts/gen-updater-key.mjs"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.12.5",
+    "@tauri-apps/plugin-dialog": "^2.8.4",
+    "lucide-react": "^1.77.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.6",
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.1",
+    "@types/node": "^24.19.4",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "jsdom": "^27.4.0",
+    "typescript": "~5.9.3",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.2"
+  },
+  "license": "MIT"
+}

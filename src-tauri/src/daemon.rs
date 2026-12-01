@@ -1,0 +1,644 @@
+use std::collections::VecDeque;
+use std::fs;
+use std::net::TcpListener;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use regex::Regex;
+use serde::Serialize;
+use tokio::process::Child;
+use tokio::task::JoinHandle;
+
+use crate::error::{Error, Result};
+use crate::paths::AppPaths;
+use crate::process::{self, force_kill};
+use crate::release::ReleaseManager;
+use crate::settings::{ConfigStore, Settings};
+use crate::syncthing::{event_summary, fetch_snapshot, unix_now, SyncSnapshot, SyncthingClient};
+
+const MAX_LOG_LINES: usize = 360;
+const MAX_ACTIVITY_ITEMS: usize = 280;
+
+pub type DaemonSink = Arc<dyn Fn(DaemonStatus) + Send + Sync>;
+pub type SyncSink = Arc<dyn Fn(SyncSnapshot) + Send + Sync>;
+pub type ActivitySink = Arc<dyn Fn(ActivityItem) + Send + Sync>;
+pub type LogSink = Arc<dyn Fn(LogLine) + Send + Sync>;
+
+#[derive(Clone, Default)]
+pub struct DaemonHooks {
+    pub daemon: Option<DaemonSink>,
+    pub sync: Option<SyncSink>,
+    pub activity: Option<ActivitySink>,
+    pub log: Option<LogSink>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DaemonPhase {
+    MissingBinary,
+    Stopped,
+    Starting,
+    Online,
+    Unhealthy,
+    Stopping,
+    Exited,
+}
+
+impl DaemonPhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MissingBinary => "not installed",
+            Self::Stopped => "stopped",
+            Self::Starting => "starting",
+            Self::Online => "online",
+            Self::Unhealthy => "unhealthy",
+            Self::Stopping => "stopping",
+            Self::Exited => "exited",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonStatus {
+    pub phase: DaemonPhase,
+    pub pid: Option<u32>,
+    pub api_url: Option<String>,
+    pub started_at_unix: Option<u64>,
+    pub binary_path: Option<String>,
+    pub binary_source: Option<String>,
+    pub binary_version: Option<String>,
+    pub last_error: Option<String>,
+}
+
+impl Default for DaemonStatus {
+    fn default() -> Self {
+        Self {
+            phase: DaemonPhase::Stopped,
+            pid: None,
+            api_url: None,
+            started_at_unix: None,
+            binary_path: None,
+            binary_source: None,
+            binary_version: None,
+            last_error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogLine {
+    pub stream: String,
+    pub line: String,
+    pub at_unix: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityItem {
+    pub id: u64,
+    pub kind: String,
+    pub message: String,
+    pub at_unix: u64,
+}
+
+pub struct DaemonManager {
+    paths: AppPaths,
+    settings: Arc<ConfigStore>,
+    release: Arc<ReleaseManager>,
+    status: RwLock<DaemonStatus>,
+    sync: RwLock<SyncSnapshot>,
+    logs: RwLock<VecDeque<LogLine>>,
+    activity: RwLock<VecDeque<ActivityItem>>,
+    child: Arc<Mutex<Option<Child>>>,
+    client: RwLock<Option<SyncthingClient>>,
+    operation: tokio::sync::Mutex<()>,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
+    hooks: RwLock<DaemonHooks>,
+    stopping: AtomicBool,
+    next_activity_id: AtomicU64,
+}
+
+impl DaemonManager {
+    pub fn new(paths: AppPaths, settings: Arc<ConfigStore>, release: Arc<ReleaseManager>) -> Self {
+        let initial = DaemonStatus {
+            phase: if release.resolve_binary(&settings.get()).is_some() {
+                DaemonPhase::Stopped
+            } else {
+                DaemonPhase::MissingBinary
+            },
+            ..DaemonStatus::default()
+        };
+        Self {
+            paths,
+            settings,
+            release,
+            status: RwLock::new(initial),
+            sync: RwLock::new(SyncSnapshot::offline()),
+            logs: RwLock::new(VecDeque::new()),
+            activity: RwLock::new(VecDeque::new()),
+            child: Arc::new(Mutex::new(None)),
+            client: RwLock::new(None),
+            operation: tokio::sync::Mutex::new(()),
+            tasks: Mutex::new(Vec::new()),
+            hooks: RwLock::new(DaemonHooks::default()),
+            stopping: AtomicBool::new(false),
+            next_activity_id: AtomicU64::new(1),
+        }
+    }
+
+    pub fn set_hooks(&self, hooks: DaemonHooks) {
+        *self.hooks.write().expect("daemon hooks lock") = hooks;
+    }
+
+    pub fn status(&self) -> DaemonStatus {
+        self.status.read().expect("daemon status lock").clone()
+    }
+
+    pub fn sync_snapshot(&self) -> SyncSnapshot {
+        self.sync.read().expect("sync snapshot lock").clone()
+    }
+
+    pub fn logs(&self, limit: usize) -> Vec<LogLine> {
+        let logs = self.logs.read().expect("logs lock");
+        logs.iter().rev().take(limit).rev().cloned().collect()
+    }
+
+    pub fn activity(&self, limit: usize) -> Vec<ActivityItem> {
+        let activity = self.activity.read().expect("activity lock");
+        activity.iter().rev().take(limit).rev().cloned().collect()
+    }
+
+    pub fn api_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.settings.get().gui_port)
+    }
+
+    fn hooks(&self) -> DaemonHooks {
+        self.hooks.read().expect("daemon hooks lock").clone()
+    }
+
+    fn set_status(&self, update: impl FnOnce(&mut DaemonStatus)) {
+        let snapshot = {
+            let mut status = self.status.write().expect("daemon status lock");
+            update(&mut status);
+            status.clone()
+        };
+        if let Some(sink) = self.hooks().daemon {
+            sink(snapshot);
+        }
+    }
+
+    fn set_sync(&self, snapshot: SyncSnapshot) {
+        {
+            *self.sync.write().expect("sync snapshot lock") = snapshot.clone();
+        }
+        if let Some(sink) = self.hooks().sync {
+            sink(snapshot);
+        }
+    }
+
+    fn record_activity(&self, kind: &str, message: impl Into<String>) {
+        let item = ActivityItem {
+            id: self.next_activity_id.fetch_add(1, Ordering::Relaxed),
+            kind: kind.to_string(),
+            message: message.into(),
+            at_unix: unix_now(),
+        };
+        {
+            let mut activity = self.activity.write().expect("activity lock");
+            activity.push_back(item.clone());
+            while activity.len() > MAX_ACTIVITY_ITEMS {
+                activity.pop_front();
+            }
+        }
+        if let Some(sink) = self.hooks().activity {
+            sink(item);
+        }
+    }
+
+    fn append_log(&self, stream: &str, line: impl Into<String>) {
+        let line = line.into();
+        if line.trim().is_empty() {
+            return;
+        }
+        let item = LogLine {
+            stream: stream.to_string(),
+            line,
+            at_unix: unix_now(),
+        };
+        {
+            let mut logs = self.logs.write().expect("logs lock");
+            logs.push_back(item.clone());
+            while logs.len() > MAX_LOG_LINES {
+                logs.pop_front();
+            }
+        }
+        if let Some(sink) = self.hooks().log {
+            sink(item);
+        }
+    }
+
+    fn has_child(&self) -> bool {
+        self.child.lock().expect("child lock").is_some()
+    }
+
+    fn abort_tasks(&self) {
+        let mut tasks = self.tasks.lock().expect("task lock");
+        for task in tasks.drain(..) {
+            task.abort();
+        }
+    }
+
+    fn push_task(&self, task: JoinHandle<()>) {
+        self.tasks.lock().expect("task lock").push(task);
+    }
+
+    async fn ensure_generated_config(&self, binary: &Path) -> Result<()> {
+        self.paths.ensure_dirs()?;
+        if self.paths.syncthing_config_file().is_file() {
+            return Ok(());
+        }
+        let mut command = process::base_command(binary);
+        command
+            .arg("generate")
+            .arg("--config")
+            .arg(self.paths.syncthing_config_dir())
+            .arg("--data")
+            .arg(self.paths.syncthing_data_dir())
+            .arg("--no-port-probing");
+        process::capture(
+            command,
+            Duration::from_secs(45),
+            "Preparing the private Syncthing configuration",
+        )
+        .await?;
+        if !self.paths.syncthing_config_file().is_file() {
+            return Err(Error::internal(
+                "Syncthing finished setup without writing config.xml.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_api_key(&self) -> Result<String> {
+        let text = fs::read_to_string(self.paths.syncthing_config_file())?;
+        let key = Regex::new(r"<apikey>\s*([^<\s]+)\s*</apikey>")
+            .expect("valid regex")
+            .captures(&text)
+            .and_then(|captures| captures.get(1))
+            .map(|found| found.as_str().to_string());
+        key.ok_or_else(|| Error::internal("Syncthing's config.xml does not contain an API key."))
+    }
+
+    fn check_port(&self, port: u16) -> Result<()> {
+        TcpListener::bind(("127.0.0.1", port)).map_err(|_| {
+            Error::unavailable(format!(
+                "Port {port} is already in use. Choose another GUI port in Settings."
+            ))
+        })?;
+        Ok(())
+    }
+
+    fn spawn_process(&self, binary: &Path, settings: &Settings) -> Result<Child> {
+        let mut command = process::base_command(binary);
+        command
+            .arg("serve")
+            .arg("--config")
+            .arg(self.paths.syncthing_config_dir())
+            .arg("--data")
+            .arg(self.paths.syncthing_data_dir())
+            .arg("--gui-address")
+            .arg(format!("http://127.0.0.1:{}", settings.gui_port))
+            .arg("--no-browser")
+            .arg("--no-upgrade")
+            .arg("--no-console")
+            .arg("--no-port-probing");
+        if settings.start_paused {
+            command.arg("--paused");
+        }
+        command
+            .spawn()
+            .map_err(|err| Error::unavailable(format!("Could not start Syncthing ({err}).")))
+    }
+
+    fn spawn_pipe_reader(
+        self: &Arc<Self>,
+        stream: &'static str,
+        pipe: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+    ) {
+        let manager = Arc::clone(self);
+        tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            let mut lines = BufReader::new(pipe).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                manager.append_log(stream, line.chars().take(900).collect::<String>());
+            }
+        });
+    }
+
+    fn spawn_monitor(self: &Arc<Self>) {
+        let manager = Arc::clone(self);
+        let child_slot = Arc::clone(&self.child);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(180)).await;
+                let exit = {
+                    let mut slot = child_slot.lock().expect("child lock");
+                    match slot.as_mut() {
+                        Some(child) => match child.try_wait() {
+                            Ok(Some(status)) => {
+                                *slot = None;
+                                Some((status.success(), status.to_string()))
+                            }
+                            Ok(None) => None,
+                            Err(_) => {
+                                *slot = None;
+                                Some((false, "unknown exit status".to_string()))
+                            }
+                        },
+                        None => return,
+                    }
+                };
+                if let Some((success, status_text)) = exit {
+                    manager.client.write().expect("client lock").take();
+                    let intentional = manager.stopping.load(Ordering::SeqCst);
+                    if intentional {
+                        manager.set_status(|state| {
+                            state.phase = DaemonPhase::Stopped;
+                            state.pid = None;
+                            state.started_at_unix = None;
+                            state.api_url = None;
+                        });
+                        manager.record_activity("process", "Syncthing stopped");
+                    } else {
+                        let message = if success {
+                            "Syncthing exited".to_string()
+                        } else {
+                            format!("Syncthing exited unexpectedly ({status_text})")
+                        };
+                        manager.set_status(|state| {
+                            state.phase = DaemonPhase::Exited;
+                            state.pid = None;
+                            state.started_at_unix = None;
+                            state.api_url = None;
+                            state.last_error = if success { None } else { Some(message.clone()) };
+                        });
+                        manager.record_activity("error", message);
+                        manager.set_sync(SyncSnapshot::offline());
+                    }
+                    return;
+                }
+            }
+        });
+    }
+
+    fn spawn_background_tasks(self: &Arc<Self>, client: SyncthingClient) {
+        *self.client.write().expect("client lock") = Some(client.clone());
+
+        let poll_manager = Arc::clone(self);
+        let poll_client = client.clone();
+        self.push_task(tokio::spawn(async move {
+            loop {
+                match fetch_snapshot(&poll_client).await {
+                    Ok(snapshot) => poll_manager.set_sync(snapshot),
+                    Err(error) => {
+                        poll_manager.set_status(|state| {
+                            if state.phase == DaemonPhase::Online {
+                                state.phase = DaemonPhase::Unhealthy;
+                                state.last_error = Some(error.message.clone());
+                            }
+                        });
+                        poll_manager.set_sync(SyncSnapshot::offline());
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(3200)).await;
+            }
+        }));
+
+        let event_manager = Arc::clone(self);
+        let event_client = client;
+        self.push_task(tokio::spawn(async move {
+            let mut since = event_client.latest_event_id().await.unwrap_or(0);
+            loop {
+                match event_client.events_since(since).await {
+                    Ok(events) => {
+                        for event in events {
+                            since = since.max(event.id);
+                            let kind = if event.event_type.contains("Error") {
+                                "error"
+                            } else {
+                                "event"
+                            };
+                            event_manager.record_activity(kind, event_summary(&event));
+                        }
+                    }
+                    Err(_) => tokio::time::sleep(Duration::from_millis(1800)).await,
+                }
+            }
+        }));
+    }
+
+    async fn wait_until_ready(&self, client: &SyncthingClient) -> Result<()> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(24);
+        loop {
+            if !self.has_child() {
+                return Err(Error::unavailable(
+                    "Syncthing exited before its REST API became ready.",
+                ));
+            }
+            match client.ping().await {
+                Ok(()) => return Ok(()),
+                Err(_) if std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(350)).await
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    pub async fn start(self: &Arc<Self>) -> Result<DaemonStatus> {
+        let _operation = self.operation.lock().await;
+        if self.has_child() {
+            return Ok(self.status());
+        }
+        self.abort_tasks();
+        self.stopping.store(false, Ordering::SeqCst);
+
+        let settings = self.settings.get();
+        let resolution = self.release.resolve_binary(&settings).ok_or_else(|| {
+            Error::engine_missing(
+                "Syncthing is not installed. Download it from the setup card or Settings.",
+            )
+        })?;
+        let binary_version = self.release.binary_version(&resolution.path).await;
+        self.ensure_generated_config(&resolution.path).await?;
+        self.check_port(settings.gui_port)?;
+        let api_key = self.read_api_key()?;
+        let client = SyncthingClient::new(settings.gui_port, api_key)?;
+
+        self.set_status(|state| {
+            state.phase = DaemonPhase::Starting;
+            state.last_error = None;
+            state.binary_path = Some(resolution.path.to_string_lossy().to_string());
+            state.binary_source = Some(resolution.source.into());
+            state.binary_version = binary_version;
+            state.api_url = None;
+        });
+
+        let mut child = self.spawn_process(&resolution.path, &settings)?;
+        let pid = child.id();
+        if let Some(stdout) = child.stdout.take() {
+            self.spawn_pipe_reader("stdout", stdout);
+        }
+        if let Some(stderr) = child.stderr.take() {
+            self.spawn_pipe_reader("stderr", stderr);
+        }
+        *self.child.lock().expect("child lock") = Some(child);
+        self.spawn_monitor();
+        self.record_activity(
+            "process",
+            format!("Starting Syncthing on 127.0.0.1:{}", settings.gui_port),
+        );
+        self.set_status(|state| {
+            state.pid = pid;
+            state.started_at_unix = Some(unix_now());
+        });
+
+        if let Err(error) = self.wait_until_ready(&client).await {
+            if let Some(child) = self.child.lock().expect("child lock").as_mut() {
+                force_kill(child);
+            }
+            self.set_status(|state| {
+                state.phase = DaemonPhase::Exited;
+                state.last_error = Some(error.message.clone());
+            });
+            self.record_activity(
+                "error",
+                format!("Syncthing did not become ready: {}", error.message),
+            );
+            return Err(error);
+        }
+
+        self.spawn_background_tasks(client.clone());
+        self.set_status(|state| {
+            state.phase = DaemonPhase::Online;
+            state.api_url = Some(client.base_url().to_string());
+            state.last_error = None;
+        });
+        self.record_activity("process", "Syncthing REST API is online");
+        Ok(self.status())
+    }
+
+    pub async fn stop(self: &Arc<Self>) -> Result<DaemonStatus> {
+        let _operation = self.operation.lock().await;
+        if !self.has_child() {
+            self.set_status(|state| {
+                if state.phase != DaemonPhase::MissingBinary {
+                    state.phase = DaemonPhase::Stopped;
+                }
+                state.pid = None;
+                state.started_at_unix = None;
+                state.api_url = None;
+            });
+            self.set_sync(SyncSnapshot::offline());
+            return Ok(self.status());
+        }
+
+        self.stopping.store(true, Ordering::SeqCst);
+        self.set_status(|state| state.phase = DaemonPhase::Stopping);
+        let client = self.client.read().expect("client lock").clone();
+        if let Some(client) = client {
+            let _ = tokio::time::timeout(Duration::from_millis(2600), client.shutdown()).await;
+        }
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        while self.has_child() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(140)).await;
+        }
+        if let Some(child) = self.child.lock().expect("child lock").as_mut() {
+            force_kill(child);
+            self.record_activity(
+                "process",
+                "Syncthing did not stop in time and was terminated",
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        self.abort_tasks();
+        self.client.write().expect("client lock").take();
+        self.set_sync(SyncSnapshot::offline());
+        self.set_status(|state| {
+            state.phase = DaemonPhase::Stopped;
+            state.pid = None;
+            state.started_at_unix = None;
+            state.api_url = None;
+        });
+        self.stopping.store(false, Ordering::SeqCst);
+        Ok(self.status())
+    }
+
+    pub async fn restart(self: &Arc<Self>) -> Result<DaemonStatus> {
+        self.stop().await?;
+        self.start().await
+    }
+
+    pub async fn refresh_sync(&self) -> Result<SyncSnapshot> {
+        let client = self
+            .client
+            .read()
+            .expect("client lock")
+            .clone()
+            .ok_or_else(|| Error::unavailable("Syncthing is not online."))?;
+        let snapshot = fetch_snapshot(&client).await?;
+        self.set_sync(snapshot.clone());
+        Ok(snapshot)
+    }
+
+    pub fn client(&self) -> Result<SyncthingClient> {
+        self.client
+            .read()
+            .expect("client lock")
+            .clone()
+            .ok_or_else(|| Error::unavailable("Syncthing is not online."))
+    }
+}
+
+impl Drop for DaemonManager {
+    fn drop(&mut self) {
+        if let Some(child) = self.child.lock().expect("child lock").as_mut() {
+            force_kill(child);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_key_is_read_from_config_xml() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = AppPaths {
+            roaming: dir.path().join("roaming"),
+            local: dir.path().join("local"),
+        };
+        fs::create_dir_all(paths.syncthing_config_dir()).unwrap();
+        fs::write(
+            paths.syncthing_config_file(),
+            "<configuration><gui><apikey>abc123</apikey></gui></configuration>",
+        )
+        .unwrap();
+        let settings = Arc::new(ConfigStore::load(&paths).unwrap());
+        let release = Arc::new(ReleaseManager::new(paths.clone()).unwrap());
+        let manager = DaemonManager::new(paths, settings, release);
+        assert_eq!(manager.read_api_key().unwrap(), "abc123");
+    }
+
+    #[test]
+    fn default_status_is_serializable() {
+        let json = serde_json::to_value(DaemonStatus::default()).unwrap();
+        assert_eq!(json["phase"], "stopped");
+    }
+}
