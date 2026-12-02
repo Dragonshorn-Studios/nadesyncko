@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
@@ -108,6 +108,16 @@ impl SyncthingClient {
         self.get_json("system/connections").await
     }
 
+    pub async fn discovery(&self) -> Result<HashMap<String, Vec<String>>> {
+        let entries = self
+            .get_json::<HashMap<String, DiscoveryCacheEntry>>("system/discovery")
+            .await?;
+        Ok(entries
+            .into_iter()
+            .map(|(device, entry)| (device, entry.addresses()))
+            .collect())
+    }
+
     pub async fn folders(&self) -> Result<Vec<FolderConfig>> {
         self.get_json("config/folders").await
     }
@@ -184,6 +194,59 @@ impl SyncthingClient {
             .map(|id| format!("db/scan?folder={id}"))
             .unwrap_or_else(|| "db/scan".into());
         self.empty(Method::POST, &path).await
+    }
+
+    pub async fn browse_folder(
+        &self,
+        folder: &str,
+        prefix: &str,
+    ) -> Result<Vec<FolderBrowseEntry>> {
+        validate_folder_id(folder)?;
+        validate_browse_prefix(prefix)?;
+        let mut path = format!("db/browse?folder={}&levels=0", query_encode(folder));
+        if !prefix.is_empty() {
+            path.push_str("&prefix=");
+            path.push_str(&query_encode(prefix));
+        }
+        self.get_json(&path).await
+    }
+
+    pub async fn folder_need(&self, folder: &str) -> Result<FolderNeed> {
+        validate_folder_id(folder)?;
+        self.get_json(&format!(
+            "db/need?folder={}&page=1&perpage=32",
+            query_encode(folder)
+        ))
+        .await
+    }
+
+    pub async fn folder_errors(&self, folder: &str) -> Result<FolderErrors> {
+        validate_folder_id(folder)?;
+        self.get_json(&format!(
+            "folder/errors?folder={}&page=1&perpage=40",
+            query_encode(folder)
+        ))
+        .await
+    }
+
+    pub async fn folder_path(&self, folder: &str) -> Result<String> {
+        validate_folder_id(folder)?;
+        let config = self
+            .get_json::<Value>(&format!("config/folders/{}", query_encode(folder)))
+            .await?;
+        config
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|path| !path.trim().is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| {
+                Error::not_found("Syncthing did not report a local path for that folder.")
+            })
+    }
+
+    pub async fn recent_events(&self, limit: usize) -> Result<Vec<SyncthingEvent>> {
+        self.get_json(&format!("events?since=0&limit={limit}"))
+            .await
     }
 
     pub async fn pause_device(&self, device: Option<&str>) -> Result<()> {
@@ -343,6 +406,51 @@ pub struct NewFolder {
     pub device_ids: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FolderBrowseEntry {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub entry_type: String,
+    pub size: u64,
+    pub mod_time: String,
+    pub children: Vec<FolderBrowseEntry>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FolderNeedFile {
+    pub name: String,
+    pub size: u64,
+    pub modified: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FolderNeed {
+    pub progress: Vec<FolderNeedFile>,
+    pub queued: Vec<FolderNeedFile>,
+    pub rest: Vec<FolderNeedFile>,
+    pub page: u32,
+    pub perpage: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FolderErrorEntry {
+    pub path: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FolderErrors {
+    pub folder: String,
+    pub errors: Vec<FolderErrorEntry>,
+    pub page: u32,
+    pub perpage: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FolderType {
@@ -366,6 +474,32 @@ impl FolderType {
 pub struct NewDevice {
     pub device_id: String,
     pub name: String,
+}
+
+fn query_encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (byte as char).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+fn validate_browse_prefix(prefix: &str) -> Result<()> {
+    let invalid = prefix.starts_with('/')
+        || prefix.contains('\\')
+        || prefix
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..");
+    if invalid {
+        return Err(Error::invalid_request(
+            "Browse paths must be relative paths inside the Syncthing folder.",
+        ));
+    }
+    Ok(())
 }
 
 pub fn validate_folder_id(id: &str) -> Result<()> {
@@ -572,6 +706,22 @@ pub struct PendingFolder {
     pub offered_by: HashMap<String, PendingFolderOffer>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum DiscoveryCacheEntry {
+    Current { addresses: Vec<String> },
+    Legacy(Vec<String>),
+}
+
+impl DiscoveryCacheEntry {
+    fn addresses(self) -> Vec<String> {
+        match self {
+            Self::Current { addresses } => addresses,
+            Self::Legacy(addresses) => addresses,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncthingEvent {
@@ -625,6 +775,13 @@ pub struct DeviceView {
     pub last_seen: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredDeviceView {
+    pub device_id: String,
+    pub addresses: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncSnapshot {
@@ -634,6 +791,7 @@ pub struct SyncSnapshot {
     pub uptime: u64,
     pub folders: Vec<FolderView>,
     pub devices: Vec<DeviceView>,
+    pub discovered_devices: Vec<DiscoveredDeviceView>,
     pub total_in_bytes: u64,
     pub total_out_bytes: u64,
     pub overall_completion: f64,
@@ -653,6 +811,7 @@ impl SyncSnapshot {
             uptime: 0,
             folders: Vec::new(),
             devices: Vec::new(),
+            discovered_devices: Vec::new(),
             total_in_bytes: 0,
             total_out_bytes: 0,
             overall_completion: 0.0,
@@ -663,6 +822,23 @@ impl SyncSnapshot {
             updated_at_unix: unix_now(),
         }
     }
+}
+
+fn discovery_views(
+    discovery: HashMap<String, Vec<String>>,
+    my_device_id: &str,
+    excluded: &HashSet<String>,
+) -> Vec<DiscoveredDeviceView> {
+    let mut discovered = discovery
+        .into_iter()
+        .filter(|(device_id, _)| device_id != my_device_id && !excluded.contains(device_id))
+        .map(|(device_id, addresses)| DiscoveredDeviceView {
+            device_id,
+            addresses,
+        })
+        .collect::<Vec<_>>();
+    discovered.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+    discovered
 }
 
 pub async fn fetch_snapshot(client: &SyncthingClient) -> Result<SyncSnapshot> {
@@ -679,6 +855,13 @@ pub async fn fetch_snapshot(client: &SyncthingClient) -> Result<SyncSnapshot> {
     let pending_folders = client.pending_folders().await.unwrap_or_default();
     let restart_required = client.restart_required().await.unwrap_or(false);
     let overall = client.completion(None, None).await.unwrap_or_default();
+    let discovery = client.discovery().await.unwrap_or_default();
+    let mut discovery_excluded = device_config
+        .iter()
+        .map(|device| device.device_id.clone())
+        .collect::<HashSet<_>>();
+    discovery_excluded.extend(pending_devices.keys().cloned());
+    let discovered_devices = discovery_views(discovery, &status.my_id, &discovery_excluded);
 
     let mut folders = Vec::new();
     for folder in folder_config {
@@ -765,6 +948,7 @@ pub async fn fetch_snapshot(client: &SyncthingClient) -> Result<SyncSnapshot> {
         uptime: status.uptime,
         folders,
         devices,
+        discovered_devices,
         total_in_bytes: connections.total.in_bytes_total,
         total_out_bytes: connections.total.out_bytes_total,
         overall_completion: overall.completion,
@@ -823,5 +1007,64 @@ mod tests {
         let value: ConnectionsResponse = serde_json::from_str(r#"{"connections":{"DEVICE":{"connected":true,"inBytesTotal":5,"outBytesTotal":7}},"total":{"inBytesTotal":5,"outBytesTotal":7}}"#).unwrap();
         assert!(value.connections["DEVICE"].connected);
         assert_eq!(value.total.out_bytes_total, 7);
+    }
+
+    #[test]
+    fn decodes_current_and_legacy_discovery_entries() {
+        let current: HashMap<String, DiscoveryCacheEntry> =
+            serde_json::from_str(r#"{"DEVICE":{"addresses":["192.168.1.20:22000"]}}"#).unwrap();
+        assert_eq!(
+            current.into_iter().next().unwrap().1.addresses(),
+            vec!["192.168.1.20:22000"]
+        );
+        let legacy: HashMap<String, DiscoveryCacheEntry> =
+            serde_json::from_str(r#"{"DEVICE":["192.168.1.20:22000"]}"#).unwrap();
+        assert_eq!(
+            legacy.into_iter().next().unwrap().1.addresses(),
+            vec!["192.168.1.20:22000"]
+        );
+    }
+
+    #[test]
+    fn discovery_view_filters_self_configured_and_pending_devices() {
+        let mut discovery = HashMap::new();
+        discovery.insert("SELF".to_string(), vec!["10.0.0.1:22000".to_string()]);
+        discovery.insert("CONFIGURED".to_string(), vec!["10.0.0.2:22000".to_string()]);
+        discovery.insert("PENDING".to_string(), vec!["10.0.0.3:22000".to_string()]);
+        discovery.insert("NEW".to_string(), vec!["10.0.0.4:22000".to_string()]);
+        let excluded = HashSet::from(["CONFIGURED".to_string(), "PENDING".to_string()]);
+
+        let views = discovery_views(discovery, "SELF", &excluded);
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].device_id, "NEW");
+        assert_eq!(views[0].addresses, vec!["10.0.0.4:22000"]);
+    }
+
+    #[test]
+    fn query_encoding_and_browse_prefixes_are_safe() {
+        assert_eq!(query_encode("a folder/x y"), "a%20folder%2Fx%20y");
+        assert!(validate_browse_prefix(r"photos\2026").is_err());
+        assert!(validate_browse_prefix("../photos").is_err());
+        assert!(validate_browse_prefix("/photos").is_err());
+        assert!(validate_browse_prefix(r"photos\2026").is_err());
+    }
+
+    #[test]
+    fn decodes_folder_browse_need_and_error_shapes() {
+        let browse: Vec<FolderBrowseEntry> = serde_json::from_str(
+            r#"[{"name":"DCIM","type":"FILE_INFO_TYPE_DIRECTORY","size":128,"modTime":"2026-01-01T00:00:00Z"}]"#,
+        )
+        .unwrap();
+        assert_eq!(browse[0].entry_type, "FILE_INFO_TYPE_DIRECTORY");
+        let need: FolderNeed = serde_json::from_str(
+            r#"{"progress":[{"name":"photo.jpg","size":42,"modified":"2026-01-01T00:00:00Z"}],"queued":[],"rest":[],"page":1,"perpage":32}"#,
+        )
+        .unwrap();
+        assert_eq!(need.progress[0].name, "photo.jpg");
+        let errors: FolderErrors = serde_json::from_str(
+            r#"{"folder":"photos","errors":[{"path":"noperm.txt","error":"permission denied"}],"page":1,"perpage":40}"#,
+        )
+        .unwrap();
+        assert_eq!(errors.errors[0].path, "noperm.txt");
     }
 }

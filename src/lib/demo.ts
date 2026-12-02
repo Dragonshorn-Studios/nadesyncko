@@ -77,6 +77,12 @@ export const demoSync: SyncSnapshot = {
       lastSeen: new Date(Date.now() - 7200000).toISOString(),
     },
   ],
+  discoveredDevices: [
+    {
+      deviceId: 'KZE4W5A-2XEXAMP-LEQA7VJ-XD5M2MG-TIMGL3B-XNPQ6W5-BMTBBZ4-TJXZWIC',
+      addresses: ['192.168.1.77:22000'],
+    },
+  ],
   totalInBytes: 853_578_135,
   totalOutBytes: 3_004_664_654,
   overallCompletion: 96.8,
@@ -86,7 +92,13 @@ export const demoSync: SyncSnapshot = {
       time: new Date(Date.now() - 640000).toISOString(), name: 'Living room tablet', address: '192.168.1.52:22000',
     },
   },
-  pendingFolders: {},
+  pendingFolders: {
+    'unraid-media': {
+      offeredBy: {
+        [alpha]: { time: new Date(Date.now() - 940000).toISOString(), label: 'Unraid media', receiveEncrypted: false, remoteEncrypted: false },
+      },
+    },
+  },
   restartRequired: false,
   updatedAtUnix: Math.floor(Date.now() / 1000),
 };

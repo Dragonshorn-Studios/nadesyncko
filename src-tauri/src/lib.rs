@@ -1,4 +1,5 @@
-pub mod commands;
+pub mod casefix;
+mod commands;
 pub mod daemon;
 pub mod error;
 pub mod paths;
@@ -103,6 +104,12 @@ pub fn run() {
             commands::pause_all,
             commands::resume_all,
             commands::add_folder,
+            commands::folder_browse,
+            commands::folder_need,
+            commands::folder_errors,
+            commands::folder_events,
+            commands::case_conflicts,
+            commands::resolve_case_conflict,
             commands::set_folder_paused,
             commands::remove_folder,
             commands::share_folder,

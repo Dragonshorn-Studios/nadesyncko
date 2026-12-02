@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownUp, CloudDownload, ExternalLink, FolderSync, HardDrive, Play, RefreshCcw, RotateCcw, ScanSearch, Square, TriangleAlert } from 'lucide-react';
+import { ArrowDownUp, CloudDownload, ExternalLink, FolderSync, HardDrive, Play, RefreshCcw, RotateCcw, ScanSearch, Sparkles, Square, TriangleAlert } from 'lucide-react';
 import { api } from '../lib/ipc';
 import { errorText, formatBytes, formatPercent, formatRate, formatUptime, shortDeviceId } from '../lib/format';
 import type { DaemonStatus, EngineStatus, ReleaseProgress, SyncSnapshot } from '../types';
@@ -34,7 +34,9 @@ export function Dashboard({ engine, daemon, sync, releaseProgress, refresh, onEr
   const rates = useRates(sync);
   const remoteDevices = sync.devices.filter((device) => !device.isSelf);
   const connected = remoteDevices.filter((device) => device.connected).length;
-  const syncing = sync.folders.filter((folder) => folder.state === 'syncing' || folder.needBytes > 0).length;
+  const activeFolders = sync.folders.filter((folder) => folder.state === 'syncing' || folder.needBytes > 0);
+  const syncing = activeFolders.length;
+  const bytesInFlight = activeFolders.reduce((total, folder) => total + folder.needBytes, 0);
   const pendingDevices = Object.entries(sync.pendingDevices);
   const needsSetup = !engine.binary;
   const updateRestartNeeded = Boolean(engine.managedVersion && daemon.binarySource === 'managed' && daemon.binaryVersion && engine.managedVersion !== daemon.binaryVersion);
@@ -87,6 +89,15 @@ export function Dashboard({ engine, daemon, sync, releaseProgress, refresh, onEr
       <section className="stat-card"><FolderSync size={17} /><span>Folders</span><strong>{sync.folders.length}</strong><small>{syncing} out of sync or moving</small></section>
       <section className="stat-card"><HardDrive size={17} /><span>Devices</span><strong>{connected}/{remoteDevices.length}</strong><small>connected now</small></section>
     </div>
+
+    {sync.online && activeFolders.length > 0 && <section className="dashboard-sync-panel">
+      <div className="sync-constellation"><Sparkles size={27} /></div>
+      <div className="global-sync-list">
+        <div><p className="eyebrow">currently syncing</p><h2>{activeFolders.length === 1 ? 'One folder is braiding changes' : `${activeFolders.length} folders are braiding changes`}</h2></div>
+        {activeFolders.slice(0, 3).map((folder) => <div className="global-sync-row" key={folder.id}><strong>{folder.label}</strong><ProgressBar value={folder.completion} label={`${folder.label} completion`} /><span>{formatBytes(folder.needBytes)} left</span></div>)}
+      </div>
+      <div className="global-sync-rate"><span>remaining</span><strong>{formatBytes(bytesInFlight)}</strong><span>down {formatRate(rates.down)} · up {formatRate(rates.up)}</span></div>
+    </section>}
 
     <div className="dashboard-grid">
       <section className="panel">

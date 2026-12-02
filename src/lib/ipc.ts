@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { Bootstrap, DaemonStatus, EngineStatus, NewDevice, NewFolder, Settings, SyncSnapshot, UpdateInfo } from '../types';
+import type { Bootstrap, CaseConflictGroup, CaseResolution, DaemonStatus, EngineStatus, FolderBrowseEntry, FolderErrors, FolderNeed, NewDevice, NewFolder, Settings, SyncSnapshot, SyncthingEvent, UpdateInfo } from '../types';
 import { demoBootstrap, demoSync } from './demo';
 
 export const isTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -41,6 +41,34 @@ async function call<T>(name: string, args?: Record<string, unknown>): Promise<T>
       browserState.sync = structuredClone(demoSync);
       return structuredClone(browserState.daemon) as T;
     case 'sync_refresh': return structuredClone(browserState.sync) as T;
+    case 'folder_browse': {
+      const prefix = String(args?.prefix ?? '');
+      const root: FolderBrowseEntry[] = [
+        { name: 'inbox', type: 'FILE_INFO_TYPE_DIRECTORY', size: 128, modTime: new Date(Date.now() - 320000).toISOString() },
+        { name: 'notes.md', type: 'FILE_INFO_TYPE_FILE', size: 18432, modTime: new Date(Date.now() - 640000).toISOString() },
+      ];
+      const inbox: FolderBrowseEntry[] = [
+        { name: 'syncthing-release-notes.md', type: 'FILE_INFO_TYPE_FILE', size: 23841, modTime: new Date(Date.now() - 30000).toISOString() },
+        { name: 'draft.md', type: 'FILE_INFO_TYPE_FILE', size: 12032, modTime: new Date(Date.now() - 130000).toISOString() },
+      ];
+      return structuredClone(prefix === 'inbox' ? inbox : root) as T;
+    }
+    case 'folder_need': return (String(args?.folderId) === 'notes' ? {
+      progress: [{ name: 'inbox/syncthing-release-notes.md', size: 23_881_984, modified: new Date(Date.now() - 24000).toISOString() }],
+      queued: [{ name: 'inbox/draft.md', size: 8_388_608, modified: new Date(Date.now() - 70000).toISOString() }],
+      rest: [{ name: 'reference/manual.pdf', size: 3_616_512, modified: new Date(Date.now() - 90000).toISOString() }],
+      page: 1, perpage: 32,
+    } : { progress: [], queued: [], rest: [], page: 1, perpage: 32 }) as T;
+    case 'folder_errors': return {
+      folder: String(args?.folderId ?? ''), page: 1, perpage: 40,
+      errors: String(args?.folderId) === 'family-photos' ? [{ path: 'photos/cats/one.jpg', error: 'syncing: remote "photos/Cats/one.jpg" uses different upper or lowercase characters than local "photos/cats/one.jpg"; change the casing on either side to match the other' }] : [],
+    } as T;
+    case 'folder_events': return [
+      { id: 12, type: 'ItemFinished', time: new Date(Date.now() - 640000).toISOString(), data: { folder: String(args?.folderId), item: 'notes.md', action: 'update' } },
+      { id: 13, type: 'StateChanged', time: new Date(Date.now() - 42000).toISOString(), data: { folder: String(args?.folderId), from: 'idle', to: 'syncing' } },
+    ] as T;
+    case 'case_conflicts': return (String(args?.folderId) === 'family-photos' ? [{ key: 'photos/cats', remotePath: 'photos/Cats', localPath: 'photos/cats', affectedPaths: ['photos/Cats/one.jpg'], errorCount: 1 }] : []) as T;
+    case 'resolve_case_conflict': return { renamedFrom: String(args?.localPath), renamedTo: String(args?.remotePath), rescanWarning: null } as T;
     case 'scan_folder': return undefined as T;
     case 'pause_all':
       browserState.sync.devices = browserState.sync.devices.map((device) => ({ ...device, paused: true }));
@@ -115,6 +143,12 @@ export const api = {
   daemonRestart: () => call<DaemonStatus>('daemon_restart'),
   syncRefresh: () => call<SyncSnapshot>('sync_refresh'),
   scanFolder: (folderId?: string) => call<void>('scan_folder', { folderId }),
+  folderBrowse: (folderId: string, prefix = '') => call<FolderBrowseEntry[]>('folder_browse', { folderId, prefix }),
+  folderNeed: (folderId: string) => call<FolderNeed>('folder_need', { folderId }),
+  folderErrors: (folderId: string) => call<FolderErrors>('folder_errors', { folderId }),
+  folderEvents: (folderId: string) => call<SyncthingEvent[]>('folder_events', { folderId }),
+  caseConflicts: (folderId: string) => call<CaseConflictGroup[]>('case_conflicts', { folderId }),
+  resolveCaseConflict: (folderId: string, remotePath: string, localPath: string) => call<CaseResolution>('resolve_case_conflict', { folderId, remotePath, localPath }),
   pauseAll: () => call<void>('pause_all'),
   resumeAll: () => call<void>('resume_all'),
   addFolder: (input: NewFolder) => call<void>('add_folder', { input }),

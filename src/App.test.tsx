@@ -49,4 +49,42 @@ describe('browser shell fixture', () => {
     expect(screen.getByText(/official syncthing\/syncthing image/i)).toBeInTheDocument();
   });
 
+
+  it('shows discovered network devices and prefill quick add', async () => {
+    render(<App />);
+    await screen.findByRole('heading', { name: /your files, braided together/i });
+    fireEvent.click(screen.getByRole('button', { name: /^devices$/i }));
+    expect(await screen.findByText(/seen on the network/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /add discovered device/i }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/AAAAAAA/i)).toHaveValue('KZE4W5A-2XEXAMP-LEQA7VJ-XD5M2MG-TIMGL3B-XNPQ6W5-BMTBBZ4-TJXZWIC');
+  });
+
+  it('shows folder invitations and opens the acceptance flow', async () => {
+    render(<App />);
+    await screen.findByRole('heading', { name: /your files, braided together/i });
+    fireEvent.click(screen.getByRole('button', { name: /folders/i }));
+    expect(await screen.findByText(/folder invitations/i)).toBeInTheDocument();
+    expect(screen.getByText('Unraid media')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /accept…/i }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByText(/accept shared folder/i)).toBeInTheDocument();
+    expect(screen.getByDisplayValue('unraid-media')).toBeInTheDocument();
+    expect(screen.getByText(/a calm setup, in four steps/i)).toBeInTheDocument();
+  });
+
+  it('opens folder detail with friendly case-conflict resolution and file browsing', async () => {
+    render(<App />);
+    await screen.findByRole('heading', { name: /your files, braided together/i });
+    fireEvent.click(screen.getByRole('button', { name: /folders/i }));
+    await screen.findByRole('heading', { name: 'Folders' });
+    fireEvent.click(screen.getAllByRole('button', { name: /^details$/i })[0]);
+    expect(await screen.findByText(/name casing conflict/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /match remote name/i })).toBeInTheDocument();
+    expect(screen.queryByText(/change the casing on either side/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: /files/i }));
+    expect(await screen.findByText(/files syncthing knows about/i)).toBeInTheDocument();
+    expect(await screen.findByText('notes.md')).toBeInTheDocument();
+  });
+
 });

@@ -127,6 +127,66 @@ export interface DeviceView {
   lastSeen: string;
 }
 
+export interface DiscoveredDeviceView {
+  deviceId: string;
+  addresses: string[];
+}
+
+export interface FolderBrowseEntry {
+  name: string;
+  type: string;
+  size: number;
+  modTime: string;
+  children?: FolderBrowseEntry[];
+}
+
+export interface FolderNeedFile {
+  name: string;
+  size: number;
+  modified: string;
+}
+
+export interface FolderNeed {
+  progress: FolderNeedFile[];
+  queued: FolderNeedFile[];
+  rest: FolderNeedFile[];
+  page: number;
+  perpage: number;
+}
+
+export interface FolderErrorEntry {
+  path: string;
+  error: string;
+}
+
+export interface FolderErrors {
+  folder: string;
+  errors: FolderErrorEntry[];
+  page: number;
+  perpage: number;
+}
+
+export interface CaseConflictGroup {
+  key: string;
+  remotePath: string;
+  localPath: string;
+  affectedPaths: string[];
+  errorCount: number;
+}
+
+export interface CaseResolution {
+  renamedFrom: string;
+  renamedTo: string;
+  rescanWarning: string | null;
+}
+
+export interface SyncthingEvent {
+  id: number;
+  type: string;
+  time: string;
+  data: Record<string, unknown>;
+}
+
 export interface SyncSnapshot {
   online: boolean;
   myDeviceId: string;
@@ -134,6 +194,7 @@ export interface SyncSnapshot {
   uptime: number;
   folders: FolderView[];
   devices: DeviceView[];
+  discoveredDevices: DiscoveredDeviceView[];
   totalInBytes: number;
   totalOutBytes: number;
   overallCompletion: number;

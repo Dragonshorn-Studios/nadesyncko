@@ -1,11 +1,14 @@
 use serde::Serialize;
 use tauri::State;
 
+use crate::casefix::{CaseConflictGroup, CaseResolution};
 use crate::daemon::{ActivityItem, DaemonStatus, LogLine};
 use crate::error::Error;
 use crate::release::EngineStatus;
 use crate::settings::Settings;
-use crate::syncthing::{NewDevice, NewFolder, SyncSnapshot};
+use crate::syncthing::{
+    FolderBrowseEntry, FolderErrors, FolderNeed, NewDevice, NewFolder, SyncSnapshot, SyncthingEvent,
+};
 use crate::AppState;
 
 type CommandResult<T> = Result<T, String>;
@@ -122,6 +125,82 @@ pub async fn add_folder(input: NewFolder, state: State<'_, AppState>) -> Command
     client.add_folder(input).await.map_err(command_error)?;
     let _ = state.daemon.refresh_sync().await;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn folder_browse(
+    folder_id: String,
+    prefix: Option<String>,
+    state: State<'_, AppState>,
+) -> CommandResult<Vec<FolderBrowseEntry>> {
+    let client = state.daemon.client().map_err(command_error)?;
+    client
+        .browse_folder(&folder_id, prefix.as_deref().unwrap_or(""))
+        .await
+        .map_err(command_error)
+}
+
+#[tauri::command]
+pub async fn folder_need(
+    folder_id: String,
+    state: State<'_, AppState>,
+) -> CommandResult<FolderNeed> {
+    let client = state.daemon.client().map_err(command_error)?;
+    client.folder_need(&folder_id).await.map_err(command_error)
+}
+
+#[tauri::command]
+pub async fn folder_errors(
+    folder_id: String,
+    state: State<'_, AppState>,
+) -> CommandResult<FolderErrors> {
+    let client = state.daemon.client().map_err(command_error)?;
+    client
+        .folder_errors(&folder_id)
+        .await
+        .map_err(command_error)
+}
+
+#[tauri::command]
+pub async fn folder_events(
+    folder_id: String,
+    state: State<'_, AppState>,
+) -> CommandResult<Vec<SyncthingEvent>> {
+    let client = state.daemon.client().map_err(command_error)?;
+    let events = client.recent_events(240).await.map_err(command_error)?;
+    Ok(events
+        .into_iter()
+        .filter(|event| {
+            event.data.get("folder").and_then(serde_json::Value::as_str) == Some(folder_id.as_str())
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn case_conflicts(
+    folder_id: String,
+    state: State<'_, AppState>,
+) -> CommandResult<Vec<CaseConflictGroup>> {
+    let client = state.daemon.client().map_err(command_error)?;
+    crate::casefix::conflicts_for_folder(&client, &folder_id)
+        .await
+        .map_err(command_error)
+}
+
+#[tauri::command]
+pub async fn resolve_case_conflict(
+    folder_id: String,
+    remote_path: String,
+    local_path: String,
+    state: State<'_, AppState>,
+) -> CommandResult<CaseResolution> {
+    let client = state.daemon.client().map_err(command_error)?;
+    let result =
+        crate::casefix::resolve_case_conflict(&client, &folder_id, &remote_path, &local_path)
+            .await
+            .map_err(command_error)?;
+    let _ = state.daemon.refresh_sync().await;
+    Ok(result)
 }
 
 #[tauri::command]
