@@ -417,3 +417,6 @@ textarea { resize: vertical; font-family: var(--font-mono); font-size: 12px; }
   .folder-sync-hero, .dashboard-sync-panel { grid-template-columns: 1fr; }
   .global-sync-rate { text-align: left; }
 }
+.row-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 7px; }
+.discovery-row > div:first-child { min-width: 0; }
+.discovery-copy { color: var(--text-soft); line-height: 1.45; margin: -5px 0 12px; }

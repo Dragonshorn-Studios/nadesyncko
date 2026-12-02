@@ -406,6 +406,14 @@ pub struct NewFolder {
     pub device_ids: Vec<String>,
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FolderBrowseEntry {
@@ -414,6 +422,7 @@ pub struct FolderBrowseEntry {
     pub entry_type: String,
     pub size: u64,
     pub mod_time: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub children: Vec<FolderBrowseEntry>,
 }
 
@@ -428,8 +437,11 @@ pub struct FolderNeedFile {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FolderNeed {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub progress: Vec<FolderNeedFile>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub queued: Vec<FolderNeedFile>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub rest: Vec<FolderNeedFile>,
     pub page: u32,
     pub perpage: u32,
@@ -446,6 +458,7 @@ pub struct FolderErrorEntry {
 #[serde(default, rename_all = "camelCase")]
 pub struct FolderErrors {
     pub folder: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub errors: Vec<FolderErrorEntry>,
     pub page: u32,
     pub perpage: u32,
@@ -489,6 +502,9 @@ fn query_encode(value: &str) -> String {
 }
 
 fn validate_browse_prefix(prefix: &str) -> Result<()> {
+    if prefix.is_empty() {
+        return Ok(());
+    }
     let invalid = prefix.starts_with('/')
         || prefix.contains('\\')
         || prefix
@@ -1043,10 +1059,11 @@ mod tests {
     #[test]
     fn query_encoding_and_browse_prefixes_are_safe() {
         assert_eq!(query_encode("a folder/x y"), "a%20folder%2Fx%20y");
-        assert!(validate_browse_prefix(r"photos\2026").is_err());
+        assert!(validate_browse_prefix("").is_ok());
+        assert!(validate_browse_prefix("photos/2026").is_ok());
         assert!(validate_browse_prefix("../photos").is_err());
         assert!(validate_browse_prefix("/photos").is_err());
-        assert!(validate_browse_prefix(r"photos\2026").is_err());
+        assert!(validate_browse_prefix(r"photos\\2026").is_err());
     }
 
     #[test]
@@ -1066,5 +1083,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(errors.errors[0].path, "noperm.txt");
+        let empty_errors: FolderErrors =
+            serde_json::from_str(r#"{"folder":"photos","errors":null,"page":1,"perpage":40}"#)
+                .unwrap();
+        assert!(empty_errors.errors.is_empty());
+        let empty_need: FolderNeed = serde_json::from_str(
+            r#"{"progress":null,"queued":null,"rest":null,"page":1,"perpage":32}"#,
+        )
+        .unwrap();
+        assert!(empty_need.progress.is_empty());
     }
 }

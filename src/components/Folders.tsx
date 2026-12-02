@@ -169,10 +169,14 @@ function FolderDetail({ folder, sync, refresh, onBack, onError }: { folder: Fold
   const [loading, setLoading] = useState(true);
   const loadDetails = async () => {
     setLoading(true);
-    try {
-      const [nextNeed, nextErrors, nextEvents, nextConflicts] = await Promise.all([api.folderNeed(folder.id), api.folderErrors(folder.id), api.folderEvents(folder.id), api.caseConflicts(folder.id)]);
-      setNeed(nextNeed); setErrors(nextErrors); setEvents(nextEvents.reverse()); setConflicts(nextConflicts);
-    } catch (error) { onError(errorText(error)); } finally { setLoading(false); }
+    const [needResult, errorsResult, eventsResult, conflictsResult] = await Promise.allSettled([api.folderNeed(folder.id), api.folderErrors(folder.id), api.folderEvents(folder.id), api.caseConflicts(folder.id)]);
+    if (needResult.status === 'fulfilled') setNeed(needResult.value);
+    if (errorsResult.status === 'fulfilled') setErrors(errorsResult.value);
+    if (eventsResult.status === 'fulfilled') setEvents([...eventsResult.value].reverse());
+    if (conflictsResult.status === 'fulfilled') setConflicts(conflictsResult.value);
+    const failure = [needResult, errorsResult, eventsResult, conflictsResult].find((result) => result.status === 'rejected');
+    if (failure?.status === 'rejected') onError(errorText(failure.reason));
+    setLoading(false);
   };
   useEffect(() => { void loadDetails(); }, [folder.id]);
   const act = async (action: () => Promise<unknown>) => {
