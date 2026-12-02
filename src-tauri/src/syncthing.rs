@@ -220,6 +220,17 @@ impl SyncthingClient {
         .await
     }
 
+    pub async fn file_info(&self, folder: &str, file: &str) -> Result<DbFileInfo> {
+        validate_folder_id(folder)?;
+        validate_browse_prefix(file)?;
+        self.get_json(&format!(
+            "db/file?folder={}&file={}",
+            query_encode(folder),
+            query_encode(file)
+        ))
+        .await
+    }
+
     pub async fn folder_errors(&self, folder: &str) -> Result<FolderErrors> {
         validate_folder_id(folder)?;
         self.get_json(&format!(
@@ -464,6 +475,42 @@ pub struct FolderErrors {
     pub perpage: u32,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DbFileEntry {
+    pub size: u64,
+    pub num_blocks: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DbFileInfo {
+    pub global: Option<DbFileEntry>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferItem {
+    pub folder_id: String,
+    pub folder_label: String,
+    pub device_id: String,
+    pub device_name: String,
+    pub path: String,
+    pub size: Option<u64>,
+    pub blocks_done: u32,
+    pub total_blocks: u32,
+    pub state: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferSnapshot {
+    pub incoming: Vec<TransferItem>,
+    pub remote: Vec<TransferItem>,
+    pub updated_at_unix: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FolderType {
@@ -499,6 +546,43 @@ fn query_encode(value: &str) -> String {
             _ => format!("%{byte:02X}"),
         })
         .collect()
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let month_prime = (month + 9) % 12;
+    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year as i64;
+    era * 146_097 + day_of_era - 719_468
+}
+
+fn rfc3339_unix(value: &str) -> Option<u64> {
+    if value.len() < 20 {
+        return None;
+    }
+    let year = value.get(0..4)?.parse::<i64>().ok()?;
+    let month = value.get(5..7)?.parse::<u32>().ok()?;
+    let day = value.get(8..10)?.parse::<u32>().ok()?;
+    let hour = value.get(11..13)?.parse::<i64>().ok()?;
+    let minute = value.get(14..16)?.parse::<i64>().ok()?;
+    let second = value.get(17..19)?.parse::<i64>().ok()?;
+    let local = days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second;
+    let unix = if value.ends_with('Z') {
+        local
+    } else {
+        let zone_start = value.rfind(['+', '-'])?;
+        if zone_start < 19 || zone_start + 6 > value.len() {
+            return None;
+        }
+        let zone = value.get(zone_start..zone_start + 6)?;
+        let sign = if zone.starts_with('-') { -1 } else { 1 };
+        let hours = zone.get(1..3)?.parse::<i64>().ok()?;
+        let minutes = zone.get(4..6)?.parse::<i64>().ok()?;
+        local - sign * (hours * 3600 + minutes * 60)
+    };
+    u64::try_from(unix).ok()
 }
 
 fn validate_browse_prefix(prefix: &str) -> Result<()> {
@@ -857,6 +941,136 @@ fn discovery_views(
     discovered
 }
 
+pub async fn fetch_transfer_snapshot(client: &SyncthingClient) -> Result<TransferSnapshot> {
+    let folders = client.folders().await?;
+    let devices = client.devices().await.unwrap_or_default();
+    let device_names = devices
+        .iter()
+        .map(|device| (device.device_id.clone(), device.name.clone()))
+        .collect::<HashMap<_, _>>();
+
+    let mut incoming = Vec::new();
+    for folder in &folders {
+        let Ok(need) = client.folder_need(&folder.id).await else {
+            continue;
+        };
+        let label = if folder.label.is_empty() {
+            folder.id.clone()
+        } else {
+            folder.label.clone()
+        };
+        for (state, files) in [
+            ("downloading", need.progress),
+            ("queued", need.queued),
+            ("waiting", need.rest),
+        ] {
+            for file in files {
+                incoming.push(TransferItem {
+                    folder_id: folder.id.clone(),
+                    folder_label: label.clone(),
+                    device_id: String::new(),
+                    device_name: String::new(),
+                    path: file.name,
+                    size: Some(file.size),
+                    blocks_done: 0,
+                    total_blocks: 0,
+                    state: state.to_string(),
+                    updated_at: file.modified,
+                });
+            }
+        }
+    }
+
+    let connections = client.connections().await.unwrap_or_default();
+    let events = client.recent_events(240).await.unwrap_or_default();
+    let now_unix = unix_now();
+    let mut seen_pairs = HashSet::new();
+    let mut remote = Vec::new();
+    'events: for event in events.iter().rev() {
+        if event.event_type != "RemoteDownloadProgress" {
+            continue;
+        }
+        let folder_id = event
+            .data
+            .get("folder")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let device_id = event
+            .data
+            .get("device")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if folder_id.is_empty() || device_id.is_empty() {
+            continue;
+        }
+        let connected = connections
+            .connections
+            .get(device_id)
+            .map(|connection| connection.connected)
+            .unwrap_or(false);
+        let fresh = rfc3339_unix(&event.time)
+            .map(|event_unix| now_unix.saturating_sub(event_unix) <= 15)
+            .unwrap_or(false);
+        if !connected || !fresh {
+            continue;
+        }
+        if !seen_pairs.insert((folder_id.to_string(), device_id.to_string())) {
+            continue;
+        }
+        let Some(state) = event.data.get("state").and_then(Value::as_object) else {
+            continue;
+        };
+        let folder_label = folders
+            .iter()
+            .find(|folder| folder.id == folder_id)
+            .map(|folder| {
+                if folder.label.is_empty() {
+                    folder.id.clone()
+                } else {
+                    folder.label.clone()
+                }
+            })
+            .unwrap_or_else(|| folder_id.to_string());
+        let device_name = device_names
+            .get(device_id)
+            .filter(|name| !name.is_empty())
+            .cloned()
+            .unwrap_or_else(|| device_id.chars().take(7).collect());
+        for (path, blocks) in state {
+            if remote.len() >= 32 {
+                break 'events;
+            }
+            let blocks_done = blocks.as_u64().unwrap_or_default().min(u32::MAX as u64) as u32;
+            let mut size = None;
+            let mut total_blocks = 0;
+            if let Ok(info) = client.file_info(folder_id, path).await {
+                if let Some(global) = info.global {
+                    size = Some(global.size);
+                    total_blocks = global.num_blocks;
+                }
+            }
+            remote.push(TransferItem {
+                folder_id: folder_id.to_string(),
+                folder_label: folder_label.clone(),
+                device_id: device_id.to_string(),
+                device_name: device_name.clone(),
+                path: path.clone(),
+                size,
+                blocks_done,
+                total_blocks,
+                state: "remote download".to_string(),
+                updated_at: event.time.clone(),
+            });
+        }
+    }
+
+    Ok(TransferSnapshot {
+        incoming,
+        remote,
+        updated_at_unix: unix_now(),
+    })
+}
+
 pub async fn fetch_snapshot(client: &SyncthingClient) -> Result<SyncSnapshot> {
     let status = client.system_status().await?;
     let version = client.version().await.ok();
@@ -1092,5 +1306,16 @@ mod tests {
         )
         .unwrap();
         assert!(empty_need.progress.is_empty());
+    }
+
+    #[test]
+    fn parses_rfc3339_event_times() {
+        assert_eq!(rfc3339_unix("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(rfc3339_unix("1970-01-01T01:00:00+01:00"), Some(0));
+        assert_eq!(rfc3339_unix("1969-12-31T23:30:00-00:30"), Some(0));
+        assert_eq!(
+            rfc3339_unix("2026-12-02T17:03:18.1117561+01:00"),
+            Some(1_796_227_398)
+        );
     }
 }

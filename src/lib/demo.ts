@@ -1,4 +1,4 @@
-import type { ActivityItem, Bootstrap, DaemonStatus, EngineStatus, LogLine, Settings, SyncSnapshot } from '../types';
+import type { ActivityItem, Bootstrap, DaemonStatus, EngineStatus, LogLine, Settings, SyncSnapshot, TransferSnapshot } from '../types';
 
 export const demoSettings: Settings = {
   guiPort: 18384,
@@ -100,6 +100,19 @@ export const demoSync: SyncSnapshot = {
     },
   },
   restartRequired: false,
+  updatedAtUnix: Math.floor(Date.now() / 1000),
+};
+
+export const demoTransfers: TransferSnapshot = {
+  incoming: [
+    { folderId: 'notes', folderLabel: 'Notes', deviceId: '', deviceName: '', path: 'inbox/syncthing-release-notes.md', size: 23_881_984, blocksDone: 0, totalBlocks: 0, state: 'downloading', updatedAt: new Date(Date.now() - 24000).toISOString() },
+    { folderId: 'notes', folderLabel: 'Notes', deviceId: '', deviceName: '', path: 'inbox/draft.md', size: 8_388_608, blocksDone: 0, totalBlocks: 0, state: 'queued', updatedAt: new Date(Date.now() - 70000).toISOString() },
+    { folderId: 'family-photos', folderLabel: 'Family photos', deviceId: '', deviceName: '', path: '2026/autumn/hakone-0412.jpg', size: 8_126_464, blocksDone: 0, totalBlocks: 0, state: 'waiting', updatedAt: new Date(Date.now() - 90000).toISOString() },
+  ],
+  remote: [
+    { folderId: 'family-photos', folderLabel: 'Family photos', deviceId: alpha, deviceName: 'Nanami workstation', path: '2026/autumn/hakone-0411.jpg', size: 9_453_568, blocksDone: 42, totalBlocks: 72, state: 'remote download', updatedAt: new Date(Date.now() - 12000).toISOString() },
+    { folderId: 'notes', folderLabel: 'Notes', deviceId: alpha, deviceName: 'Nanami workstation', path: 'reference/manual.pdf', size: 3_616_512, blocksDone: 18, totalBlocks: 29, state: 'remote download', updatedAt: new Date(Date.now() - 12000).toISOString() },
+  ],
   updatedAtUnix: Math.floor(Date.now() / 1000),
 };
 

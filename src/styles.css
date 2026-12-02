@@ -420,3 +420,52 @@ textarea { resize: vertical; font-family: var(--font-mono); font-size: 12px; }
 .row-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 7px; }
 .discovery-row > div:first-child { min-width: 0; }
 .discovery-copy { color: var(--text-soft); line-height: 1.45; margin: -5px 0 12px; }
+
+/* Global transfer observatory */
+.transfer-hero { position: relative; overflow: hidden; display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 22px; align-items: center; border-color: var(--accent-line); border-radius: var(--radius-md); padding: 22px; margin-bottom: 13px; background: radial-gradient(circle at 8% 10%, rgba(232,160,199,.16), transparent 32%), radial-gradient(circle at 88% 0%, rgba(184,167,242,.15), transparent 34%), linear-gradient(115deg, rgba(58,42,82,.88), rgba(29,22,40,.94)); }
+.transfer-hero-copy { position: relative; z-index: 1; }
+.transfer-hero-copy h2 { font-size: 27px; margin-bottom: 5px; }
+.transfer-hero-copy p:last-child { color: var(--text-soft); }
+.constellation { position: absolute; width: 5px; height: 5px; border-radius: 50%; background: var(--pink); box-shadow: 0 0 18px rgba(232,160,199,.7); opacity: .55; }
+.constellation.one { left: 43%; top: 22%; }
+.constellation.two { left: 55%; top: 68%; background: var(--accent); }
+.constellation.three { left: 63%; top: 30%; }
+.transfer-hero-metrics { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(2, minmax(130px,1fr)); gap: 10px; }
+.transfer-hero-metrics > div { display: grid; gap: 3px; min-width: 132px; border: 1px solid rgba(88,72,109,.78); border-radius: var(--radius-sm); background: rgba(15,11,22,.45); padding: 12px; color: var(--muted); }
+.transfer-hero-metrics svg { color: var(--pink); }
+.transfer-hero-metrics span { font-size: 10px; text-transform: uppercase; letter-spacing: .09em; }
+.transfer-hero-metrics strong { color: var(--text); font-size: 18px; }
+.transfer-note { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 14px; padding: 11px 13px; color: var(--text-soft); font-size: 12px; line-height: 1.45; }
+.transfer-note svg { flex: 0 0 auto; color: var(--accent); margin-top: 1px; }
+.transfer-note p { margin: 0; }
+.loading-panel { color: var(--muted); text-align: center; padding: 34px; }
+.transfers-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px; }
+.transfer-panel { min-width: 0; min-height: 330px; }
+.count-badge { min-width: 25px; height: 25px; display: grid; place-items: center; padding: 0 8px; border: 1px solid var(--accent-line); border-radius: 999px; color: var(--accent-strong); background: var(--accent-soft); font-size: 11px; font-weight: 700; }
+.transfer-list { display: grid; gap: 8px; }
+.transfer-row { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 10px; align-items: start; border: 1px solid rgba(88,72,109,.58); border-radius: var(--radius-sm); background: rgba(15,11,22,.3); padding: 10px; }
+.transfer-row:hover { border-color: var(--accent-line); background: rgba(39,30,54,.45); }
+.transfer-kind { width: 31px; height: 31px; display: grid; place-items: center; border-radius: 10px; border: 1px solid var(--line); }
+.transfer-kind.download { color: var(--accent-strong); background: var(--accent-soft); }
+.transfer-kind.upload { color: var(--pink); background: var(--pink-soft); }
+.transfer-main { min-width: 0; display: grid; gap: 7px; }
+.transfer-title-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 9px; }
+.transfer-title-row strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 12.5px; }
+.transfer-meta { display: flex; flex-wrap: wrap; gap: 5px 9px; color: var(--muted); font-size: 10.5px; }
+.transfer-meta span:not(:last-child)::after { content: "·"; margin-left: 9px; color: rgba(155,137,170,.55); }
+.transfer-progress { display: grid; grid-template-columns: minmax(0,1fr) 38px; gap: 8px; align-items: center; color: var(--muted); font-size: 10px; text-align: right; }
+.transfer-peers { margin-top: 14px; }
+.peer-chip-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.peer-chip { display: grid; gap: 3px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: rgba(15,11,22,.28); padding: 9px 11px; }
+.peer-chip strong { color: var(--text); font-size: 12px; }
+.peer-chip span { color: var(--muted); font-size: 10.5px; }
+@media (prefers-reduced-motion: no-preference) {
+  .constellation.one { animation: drift 4.8s ease-in-out infinite; }
+  .constellation.two { animation: drift 5.7s ease-in-out infinite reverse; }
+  .constellation.three { animation: drift 6.3s ease-in-out infinite; }
+}
+@keyframes drift { 50% { transform: translate(14px, -9px); opacity: .9; } }
+@media (max-width: 980px) {
+  .transfers-grid, .transfer-hero { grid-template-columns: 1fr; }
+  .transfer-hero-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); }
+}

@@ -35,6 +35,18 @@ describe('browser shell fixture', () => {
   });
 
 
+  it('shows global incoming and remote transfer progress', async () => {
+    render(<App />);
+    await screen.findByRole('heading', { name: /your files, braided together/i });
+    fireEvent.click(screen.getByRole('button', { name: /transfers/i }));
+    expect(await screen.findByRole('heading', { name: 'Transfers' })).toBeInTheDocument();
+    expect(await screen.findByText(/downloading here/i)).toBeInTheDocument();
+    expect(screen.getByText(/remote devices pulling/i)).toBeInTheDocument();
+    expect(screen.getByText('inbox/syncthing-release-notes.md')).toBeInTheDocument();
+    expect(screen.getByText('reference/manual.pdf')).toBeInTheDocument();
+    expect(screen.getByText(/blocks may come from any peer/i)).toBeInTheDocument();
+  });
+
   it('opens platform installation guidance from devices', async () => {
     render(<App />);
     await screen.findByRole('heading', { name: /your files, braided together/i });

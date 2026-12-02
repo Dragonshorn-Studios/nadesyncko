@@ -108,6 +108,7 @@ pub fn run() {
             commands::folder_need,
             commands::folder_errors,
             commands::folder_events,
+            commands::transfers_snapshot,
             commands::case_conflicts,
             commands::resolve_case_conflict,
             commands::set_folder_paused,

@@ -180,6 +180,25 @@ export interface CaseResolution {
   rescanWarning: string | null;
 }
 
+export interface TransferItem {
+  folderId: string;
+  folderLabel: string;
+  deviceId: string;
+  deviceName: string;
+  path: string;
+  size: number | null;
+  blocksDone: number;
+  totalBlocks: number;
+  state: string;
+  updatedAt: string;
+}
+
+export interface TransferSnapshot {
+  incoming: TransferItem[];
+  remote: TransferItem[];
+  updatedAtUnix: number;
+}
+
 export interface SyncthingEvent {
   id: number;
   type: string;
@@ -240,4 +259,4 @@ export interface UpdateProgress {
   total?: number | null;
 }
 
-export type View = 'dashboard' | 'folders' | 'devices' | 'activity' | 'settings';
+export type View = 'dashboard' | 'folders' | 'transfers' | 'devices' | 'activity' | 'settings';

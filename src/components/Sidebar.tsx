@@ -1,10 +1,11 @@
-import { Activity, FolderSync, HardDrive, LayoutDashboard, Play, RotateCcw, Settings as SettingsIcon, Square, Wifi } from 'lucide-react';
+import { Activity, ArrowDownUp, FolderSync, HardDrive, LayoutDashboard, Play, RotateCcw, Settings as SettingsIcon, Square, Wifi } from 'lucide-react';
 import type { DaemonStatus, View } from '../types';
 import { phaseLabel, phaseTone, StatusPill } from './ui';
 
 const nav: Array<{ id: View; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'folders', label: 'Folders', icon: FolderSync },
+  { id: 'transfers', label: 'Transfers', icon: ArrowDownUp },
   { id: 'devices', label: 'Devices', icon: HardDrive },
   { id: 'activity', label: 'Activity', icon: Activity },
   { id: 'settings', label: 'Settings', icon: SettingsIcon },

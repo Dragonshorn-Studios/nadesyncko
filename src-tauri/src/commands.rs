@@ -7,7 +7,8 @@ use crate::error::Error;
 use crate::release::EngineStatus;
 use crate::settings::Settings;
 use crate::syncthing::{
-    FolderBrowseEntry, FolderErrors, FolderNeed, NewDevice, NewFolder, SyncSnapshot, SyncthingEvent,
+    FolderBrowseEntry, FolderErrors, FolderNeed, NewDevice, NewFolder, SyncSnapshot,
+    SyncthingEvent, TransferSnapshot,
 };
 use crate::AppState;
 
@@ -174,6 +175,14 @@ pub async fn folder_events(
             event.data.get("folder").and_then(serde_json::Value::as_str) == Some(folder_id.as_str())
         })
         .collect())
+}
+
+#[tauri::command]
+pub async fn transfers_snapshot(state: State<'_, AppState>) -> CommandResult<TransferSnapshot> {
+    let client = state.daemon.client().map_err(command_error)?;
+    crate::syncthing::fetch_transfer_snapshot(&client)
+        .await
+        .map_err(command_error)
 }
 
 #[tauri::command]

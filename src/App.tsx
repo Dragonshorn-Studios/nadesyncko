@@ -7,6 +7,7 @@ import { Titlebar } from './components/Titlebar';
 import { Sidebar } from './components/Sidebar';
 import { Dashboard } from './components/Dashboard';
 import { Folders } from './components/Folders';
+import { Transfers } from './components/Transfers';
 import { Devices } from './components/Devices';
 import { Activity } from './components/Activity';
 import { SettingsPanel } from './components/SettingsPanel';
@@ -122,6 +123,7 @@ export function App() {
         {error && <button type="button" className="error-banner dismissible" onClick={() => setError('')} title="Dismiss error">{error}</button>}
         {view === 'dashboard' && <Dashboard engine={engine} daemon={daemon} sync={sync} releaseProgress={releaseProgress} refresh={refresh} onError={setError} />}
         {view === 'folders' && <Folders sync={sync} refresh={refresh} onError={setError} />}
+        {view === 'transfers' && <Transfers sync={sync} />}
         {view === 'devices' && <Devices sync={sync} refresh={refresh} onError={setError} />}
         {view === 'activity' && <Activity activity={activity} logs={logs} />}
         {view === 'settings' && <SettingsPanel settings={settings} engine={engine} releaseProgress={releaseProgress} onSaved={setSettings} refresh={refresh} onError={setError} />}

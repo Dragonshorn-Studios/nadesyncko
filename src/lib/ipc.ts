@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { Bootstrap, CaseConflictGroup, CaseResolution, DaemonStatus, EngineStatus, FolderBrowseEntry, FolderErrors, FolderNeed, NewDevice, NewFolder, Settings, SyncSnapshot, SyncthingEvent, UpdateInfo } from '../types';
-import { demoBootstrap, demoSync } from './demo';
+import type { Bootstrap, CaseConflictGroup, CaseResolution, DaemonStatus, EngineStatus, FolderBrowseEntry, FolderErrors, FolderNeed, NewDevice, NewFolder, Settings, SyncSnapshot, SyncthingEvent, TransferSnapshot, UpdateInfo } from '../types';
+import { demoBootstrap, demoSync, demoTransfers } from './demo';
 
 export const isTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -53,6 +53,7 @@ async function call<T>(name: string, args?: Record<string, unknown>): Promise<T>
       ];
       return structuredClone(prefix === 'inbox' ? inbox : root) as T;
     }
+    case 'transfers_snapshot': return structuredClone(demoTransfers) as T;
     case 'folder_need': return (String(args?.folderId) === 'notes' ? {
       progress: [{ name: 'inbox/syncthing-release-notes.md', size: 23_881_984, modified: new Date(Date.now() - 24000).toISOString() }],
       queued: [{ name: 'inbox/draft.md', size: 8_388_608, modified: new Date(Date.now() - 70000).toISOString() }],
@@ -142,6 +143,7 @@ export const api = {
   daemonStop: () => call<DaemonStatus>('daemon_stop'),
   daemonRestart: () => call<DaemonStatus>('daemon_restart'),
   syncRefresh: () => call<SyncSnapshot>('sync_refresh'),
+  transfersSnapshot: () => call<TransferSnapshot>('transfers_snapshot'),
   scanFolder: (folderId?: string) => call<void>('scan_folder', { folderId }),
   folderBrowse: (folderId: string, prefix = '') => call<FolderBrowseEntry[]>('folder_browse', { folderId, prefix }),
   folderNeed: (folderId: string) => call<FolderNeed>('folder_need', { folderId }),
