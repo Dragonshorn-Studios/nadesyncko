@@ -33,6 +33,7 @@ export function Titlebar({ daemon, updateInfo, updateProgress, updateInstalling 
       <span>Nadesyncko</span>
     </div>
     {daemon && <div className="titlebar-status"><StatusPill tone={phaseTone(daemon.phase)} pulse={daemon.phase === 'starting' || daemon.phase === 'stopping'}>{phaseLabel(daemon.phase)}</StatusPill></div>}
+    <div className="titlebar-drag-space" data-tauri-drag-region />
     {updateInfo && (() => {
       const percent = updateProgress?.total ? Math.min(100, Math.round((updateProgress.received / updateProgress.total) * 100)) : null;
       const label = updateRestarting ? 'Restarting…' : updateInstalling ? (percent === null ? 'Downloading…' : `Downloading ${percent}%`) : `Update ${updateInfo.version}`;
@@ -42,7 +43,6 @@ export function Titlebar({ daemon, updateInfo, updateProgress, updateInstalling 
         <span className="titlebar-update-label">{label}</span>
       </button>;
     })()}
-    <div className="titlebar-drag-space" data-tauri-drag-region />
     <div className="window-controls">
       <button className="window-control" aria-label="Minimize window" disabled={!tauri} onClick={() => void appWindow?.minimize()}><Minus size={14} /></button>
       <button className="window-control" aria-label={maximized ? 'Restore window' : 'Maximize window'} disabled={!tauri} onClick={toggleMaximize}>{maximized ? <Copy size={12} /> : <Square size={12} />}</button>
