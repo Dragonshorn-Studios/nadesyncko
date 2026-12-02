@@ -13,9 +13,9 @@ use tokio::task::JoinHandle;
 
 use crate::error::{Error, Result};
 use crate::paths::AppPaths;
-use crate::process::{self, force_kill};
+use crate::process::{self, force_kill, KillOnCloseGuard};
 use crate::release::ReleaseManager;
-use crate::settings::{ConfigStore, Settings};
+use crate::settings::{default_gui_port, ConfigStore, Settings};
 use crate::syncthing::{event_summary, fetch_snapshot, unix_now, SyncSnapshot, SyncthingClient};
 
 const MAX_LOG_LINES: usize = 360;
@@ -114,6 +114,7 @@ pub struct DaemonManager {
     logs: RwLock<VecDeque<LogLine>>,
     activity: RwLock<VecDeque<ActivityItem>>,
     child: Arc<Mutex<Option<Child>>>,
+    child_guard: Arc<Mutex<Option<KillOnCloseGuard>>>,
     client: RwLock<Option<SyncthingClient>>,
     operation: tokio::sync::Mutex<()>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -141,6 +142,7 @@ impl DaemonManager {
             logs: RwLock::new(VecDeque::new()),
             activity: RwLock::new(VecDeque::new()),
             child: Arc::new(Mutex::new(None)),
+            child_guard: Arc::new(Mutex::new(None)),
             client: RwLock::new(None),
             operation: tokio::sync::Mutex::new(()),
             tasks: Mutex::new(Vec::new()),
@@ -293,17 +295,44 @@ impl DaemonManager {
         key.ok_or_else(|| Error::internal("Syncthing's config.xml does not contain an API key."))
     }
 
+    fn port_available(port: u16) -> bool {
+        TcpListener::bind(("127.0.0.1", port)).is_ok()
+    }
+
+    fn find_available_port(start: u16) -> Option<u16> {
+        (0..100)
+            .filter_map(|offset| start.checked_add(offset))
+            .find(|port| Self::port_available(*port))
+    }
+
     fn check_port(&self, port: u16) -> Result<()> {
-        TcpListener::bind(("127.0.0.1", port)).map_err(|_| {
-            Error::unavailable(format!(
-                "Port {port} is already in use. Choose another GUI port in Settings."
-            ))
-        })?;
-        Ok(())
+        if Self::port_available(port) {
+            return Ok(());
+        }
+        Err(Error::unavailable(format!(
+            "Port {port} is already in use. Another Syncthing instance or application may be using it; choose another GUI port in Settings."
+        )))
+    }
+
+    fn prepare_settings(&self) -> Result<Settings> {
+        let mut settings = self.settings.get();
+        let default_port = default_gui_port();
+        if settings.gui_port == default_port && !Self::port_available(settings.gui_port) {
+            if let Some(port) = Self::find_available_port(default_port.saturating_add(1)) {
+                settings.gui_port = port;
+                let saved = self.settings.update(settings.clone())?;
+                self.record_activity(
+                    "process",
+                    format!("Port {default_port} is occupied; using loopback port {port} instead"),
+                );
+                return Ok(saved);
+            }
+        }
+        Ok(settings)
     }
 
     fn spawn_process(&self, binary: &Path, settings: &Settings) -> Result<Child> {
-        let mut command = process::base_command(binary);
+        let mut command = process::suspended_base_command(binary);
         command
             .arg("serve")
             .arg("--config")
@@ -314,6 +343,7 @@ impl DaemonManager {
             .arg(format!("http://127.0.0.1:{}", settings.gui_port))
             .arg("--no-browser")
             .arg("--no-upgrade")
+            .arg("--no-restart")
             .arg("--no-console")
             .arg("--no-port-probing");
         if settings.start_paused {
@@ -364,6 +394,7 @@ impl DaemonManager {
                 };
                 if let Some((success, status_text)) = exit {
                     manager.client.write().expect("client lock").take();
+                    manager.child_guard.lock().expect("child guard lock").take();
                     let intentional = manager.stopping.load(Ordering::SeqCst);
                     if intentional {
                         manager.set_status(|state| {
@@ -467,7 +498,7 @@ impl DaemonManager {
         self.abort_tasks();
         self.stopping.store(false, Ordering::SeqCst);
 
-        let settings = self.settings.get();
+        let settings = self.prepare_settings()?;
         let resolution = self.release.resolve_binary(&settings).ok_or_else(|| {
             Error::engine_missing(
                 "Syncthing is not installed. Download it from the setup card or Settings.",
@@ -489,6 +520,26 @@ impl DaemonManager {
         });
 
         let mut child = self.spawn_process(&resolution.path, &settings)?;
+        let child_guard = match process::kill_with_parent(&child) {
+            Ok(guard) => Some(guard),
+            Err(error) => {
+                force_kill(&mut child);
+                self.set_status(|state| {
+                    state.phase = DaemonPhase::Exited;
+                    state.last_error = Some(error.message.clone());
+                });
+                return Err(error);
+            }
+        };
+        if let Err(error) = process::resume_suspended_child(&child) {
+            drop(child_guard);
+            force_kill(&mut child);
+            self.set_status(|state| {
+                state.phase = DaemonPhase::Exited;
+                state.last_error = Some(error.message.clone());
+            });
+            return Err(error);
+        }
         let pid = child.id();
         if let Some(stdout) = child.stdout.take() {
             self.spawn_pipe_reader("stdout", stdout);
@@ -496,6 +547,7 @@ impl DaemonManager {
         if let Some(stderr) = child.stderr.take() {
             self.spawn_pipe_reader("stderr", stderr);
         }
+        *self.child_guard.lock().expect("child guard lock") = child_guard;
         *self.child.lock().expect("child lock") = Some(child);
         self.spawn_monitor();
         self.record_activity(
@@ -511,6 +563,7 @@ impl DaemonManager {
             if let Some(child) = self.child.lock().expect("child lock").as_mut() {
                 force_kill(child);
             }
+            self.child_guard.lock().expect("child guard lock").take();
             self.set_status(|state| {
                 state.phase = DaemonPhase::Exited;
                 state.last_error = Some(error.message.clone());
@@ -560,6 +613,7 @@ impl DaemonManager {
         }
         if let Some(child) = self.child.lock().expect("child lock").as_mut() {
             force_kill(child);
+            self.child_guard.lock().expect("child guard lock").take();
             self.record_activity(
                 "process",
                 "Syncthing did not stop in time and was terminated",
@@ -610,6 +664,7 @@ impl Drop for DaemonManager {
         if let Some(child) = self.child.lock().expect("child lock").as_mut() {
             force_kill(child);
         }
+        self.child_guard.lock().expect("child guard lock").take();
     }
 }
 
@@ -640,5 +695,47 @@ mod tests {
     fn default_status_is_serializable() {
         let json = serde_json::to_value(DaemonStatus::default()).unwrap();
         assert_eq!(json["phase"], "stopped");
+    }
+
+    #[test]
+    fn occupied_profile_default_port_moves_to_a_free_loopback_port() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = AppPaths {
+            roaming: dir.path().join("roaming"),
+            local: dir.path().join("local"),
+        };
+        let settings = Arc::new(ConfigStore::load(&paths).unwrap());
+        let release = Arc::new(ReleaseManager::new(paths.clone()).unwrap());
+        let manager = DaemonManager::new(paths, settings, release);
+        let blocker = TcpListener::bind(("127.0.0.1", default_gui_port())).unwrap();
+
+        let prepared = manager.prepare_settings().unwrap();
+        assert_ne!(prepared.gui_port, default_gui_port());
+        assert!(DaemonManager::port_available(prepared.gui_port));
+        drop(blocker);
+    }
+
+    #[test]
+    fn custom_non_default_port_remains_strict() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = AppPaths {
+            roaming: dir.path().join("roaming"),
+            local: dir.path().join("local"),
+        };
+        let store = Arc::new(ConfigStore::load(&paths).unwrap());
+        let blocker = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let occupied = blocker.local_addr().unwrap().port();
+        store
+            .update(Settings {
+                gui_port: occupied,
+                ..Settings::default()
+            })
+            .unwrap();
+        let release = Arc::new(ReleaseManager::new(paths.clone()).unwrap());
+        let manager = DaemonManager::new(paths, store, release);
+
+        let prepared = manager.prepare_settings().unwrap();
+        assert_eq!(prepared.gui_port, occupied);
+        assert!(manager.check_port(occupied).is_err());
     }
 }

@@ -71,7 +71,7 @@ export function SettingsPanel({ settings, engine, releaseProgress, onSaved, refr
       <section className="panel settings-panel">
         <div className="panel-title-row"><div><p className="eyebrow">behavior</p><h2>Application</h2></div></div>
         <div className="form-grid settings-form">
-          <label><span>Loopback GUI/API port</span><input type="number" min={1024} max={65535} value={draft.guiPort} onChange={(event) => setDraft((row) => ({ ...row, guiPort: Number(event.target.value) }))} /><small>Changing the port applies on the next daemon start.</small></label>
+          <label><span>Loopback GUI/API port</span><input type="number" min={1024} max={65535} value={draft.guiPort} onChange={(event) => setDraft((row) => ({ ...row, guiPort: Number(event.target.value) }))} /><small>Changing the port applies on the next daemon start. If the default port is occupied, Nadesyncko automatically reserves the next free loopback port.</small></label>
           <Toggle checked={draft.autoStart} onChange={(autoStart) => setDraft((row) => ({ ...row, autoStart }))} label="Start Syncthing with Nadesyncko" description="The child process starts after the application shell is ready." />
           <Toggle checked={draft.closeToTray} onChange={(closeToTray) => setDraft((row) => ({ ...row, closeToTray }))} label="Close window to tray" description="Syncthing keeps running while hidden. Quit from the tray to stop it gracefully." />
           <Toggle checked={draft.launchMinimized} onChange={(launchMinimized) => setDraft((row) => ({ ...row, launchMinimized }))} label="Launch minimized" description="Start in the tray without showing the main window." />

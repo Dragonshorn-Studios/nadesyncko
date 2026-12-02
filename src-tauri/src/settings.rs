@@ -5,7 +5,15 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::paths::{ensure_parent, AppPaths};
+use crate::paths::{ensure_parent, is_dev_build, AppPaths};
+
+pub fn default_gui_port() -> u16 {
+    if is_dev_build() {
+        19384
+    } else {
+        18384
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -29,7 +37,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            gui_port: 18384,
+            gui_port: default_gui_port(),
             auto_start: true,
             close_to_tray: true,
             start_paused: false,
@@ -121,7 +129,7 @@ mod tests {
         let json = serde_json::to_string(&settings).unwrap();
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, settings);
-        assert!(json.contains("\"guiPort\":18384"));
+        assert!(json.contains(&format!("\"guiPort\":{}", default_gui_port())));
     }
 
     #[test]
