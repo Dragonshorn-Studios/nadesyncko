@@ -57,7 +57,7 @@
       "endpoints": [
         "https://github.com/Dragonshorn-Studios/nadesyncko/releases/download/app-latest/latest.json"
       ],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc4NUZBQjgwMDhFMjYzOTQKUldTVVkrSUlnS3RmZURpR3k5MmV1R2tmeTVpaXlVN3YzRytyb2VWNVFaU204d2I5WHV4UEJUOVQK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IE5hZGVzeW5ja28gdXBkYXRlciB2ZXJpZmljYXRpb24KUldTVVkrSUlnS3RmZURpR3k5MmV1R2tmeTVpaXlVN3YzRytyb2VWNVFaU204d2I5WHV4UEJUOVQK",
       "requireSignedVersion": true,
       "windows": {
         "installMode": "passive"
