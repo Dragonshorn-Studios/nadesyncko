@@ -39,8 +39,10 @@ if (!existsSync(cliPath)) {
 }
 
 mkdirSync(secretsDir, { recursive: true });
-const password = randomBytes(24).toString('base64url');
-writeFileSync(passwordPath, `${password}\n`, { mode: 0o600 });
+const password = alreadyExists
+  ? readFileSync(passwordPath, 'utf8').trim()
+  : randomBytes(24).toString('base64url');
+if (!password) throw new Error('The updater key password is empty.');
 
 // The password goes on the command line here, and only here. The generator
 // has no environment variable for it and, without --ci, waits on the console
@@ -49,6 +51,7 @@ writeFileSync(passwordPath, `${password}\n`, { mode: 0o600 });
 // the key anyway. Signing, which runs on CI too, takes it from the
 // environment (scripts/signing.mjs).
 if (!alreadyExists) {
+  writeFileSync(passwordPath, `${password}\n`, { mode: 0o600 });
   const generated = spawnSync(
     process.execPath,
     [cliPath, 'signer', 'generate', '--write-keys', keyPath, '--password', password, '--ci'],
@@ -64,7 +67,13 @@ const publicKeyFile = [`${keyPath}.pub`, `${keyPath}.pub.key`].find(existsSync);
 if (!publicKeyFile || !existsSync(keyPath)) {
   throw new Error(`The signer left no key pair behind; it wrote: ${readdirSync(secretsDir).join(', ')}`);
 }
-const publicKey = readFileSync(publicKeyFile, 'utf8').trim();
+// Gitleaks mistakes the key ID in Minisign's default comment for an API key.
+// Only relabel the comment. The second line contains the verification key.
+const minisign = Buffer.from(readFileSync(publicKeyFile, 'utf8').trim(), 'base64').toString('utf8');
+if (!/^untrusted comment: [^\n]+\n[^\n]+/.test(minisign)) {
+  throw new Error('Unexpected Minisign public key format.');
+}
+const publicKey = Buffer.from(minisign.replace(/^untrusted comment: [^\n]+/, 'untrusted comment: Nadesyncko updater verification')).toString('base64');
 // For the owner's eyes only. The mode of writeFileSync counts when a file is
 // made, and the signer made this one; so it is set here.
 if (!alreadyExists) chmodSync(keyPath, 0o600);

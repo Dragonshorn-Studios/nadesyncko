@@ -69,7 +69,7 @@ async function call<T>(name: string, args?: Record<string, unknown>): Promise<T>
       { id: 13, type: 'StateChanged', time: new Date(Date.now() - 42000).toISOString(), data: { folder: String(args?.folderId), from: 'idle', to: 'syncing' } },
     ] as T;
     case 'case_conflicts': return (String(args?.folderId) === 'family-photos' ? [{ key: 'photos/cats', remotePath: 'photos/Cats', localPath: 'photos/cats', affectedPaths: ['photos/Cats/one.jpg'], errorCount: 1 }] : []) as T;
-    case 'resolve_case_conflict': return { renamedFrom: String(args?.localPath), renamedTo: String(args?.remotePath), rescanWarning: null } as T;
+    case 'resolve_case_conflicts': return { renamed: (args?.items as unknown[]).length, failures: [], rescanWarning: null } as T;
     case 'scan_folder': return undefined as T;
     case 'pause_all':
       browserState.sync.devices = browserState.sync.devices.map((device) => ({ ...device, paused: true }));
@@ -150,7 +150,7 @@ export const api = {
   folderErrors: (folderId: string) => call<FolderErrors>('folder_errors', { folderId }),
   folderEvents: (folderId: string) => call<SyncthingEvent[]>('folder_events', { folderId }),
   caseConflicts: (folderId: string) => call<CaseConflictGroup[]>('case_conflicts', { folderId }),
-  resolveCaseConflict: (folderId: string, remotePath: string, localPath: string) => call<CaseResolution>('resolve_case_conflict', { folderId, remotePath, localPath }),
+  resolveCaseConflicts: (folderId: string, items: Pick<CaseConflictGroup, 'remotePath' | 'localPath'>[]) => call<CaseResolution>('resolve_case_conflicts', { folderId, items }),
   pauseAll: () => call<void>('pause_all'),
   resumeAll: () => call<void>('resume_all'),
   addFolder: (input: NewFolder) => call<void>('add_folder', { input }),

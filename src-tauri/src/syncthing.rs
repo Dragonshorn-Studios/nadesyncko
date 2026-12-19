@@ -232,9 +232,13 @@ impl SyncthingClient {
     }
 
     pub async fn folder_errors(&self, folder: &str) -> Result<FolderErrors> {
+        self.error_page(folder, 1, 40).await
+    }
+
+    pub async fn error_page(&self, folder: &str, page: u32, size: u32) -> Result<FolderErrors> {
         validate_folder_id(folder)?;
         self.get_json(&format!(
-            "folder/errors?folder={}&page=1&perpage=40",
+            "folder/errors?folder={}&page={page}&perpage={size}",
             query_encode(folder)
         ))
         .await

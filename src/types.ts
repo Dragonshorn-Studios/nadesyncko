@@ -175,8 +175,8 @@ export interface CaseConflictGroup {
 }
 
 export interface CaseResolution {
-  renamedFrom: string;
-  renamedTo: string;
+  renamed: number;
+  failures: string[];
   rescanWarning: string | null;
 }
 

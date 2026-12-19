@@ -110,7 +110,7 @@ pub fn run() {
             commands::folder_events,
             commands::transfers_snapshot,
             commands::case_conflicts,
-            commands::resolve_case_conflict,
+            commands::resolve_case_conflicts,
             commands::set_folder_paused,
             commands::remove_folder,
             commands::share_folder,

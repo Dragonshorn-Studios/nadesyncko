@@ -1,7 +1,8 @@
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::syncthing::SyncthingClient;
@@ -19,9 +20,16 @@ pub struct CaseConflictGroup {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaseResolution {
-    pub renamed_from: String,
-    pub renamed_to: String,
+    pub renamed: usize,
+    pub failures: Vec<String>,
     pub rescan_warning: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaseRename {
+    remote_path: String,
+    local_path: String,
 }
 
 pub fn parse_case_conflict(message: &str) -> Option<(String, String)> {
@@ -47,8 +55,7 @@ fn normalized_parts(path: &str) -> Result<Vec<String>> {
         || normalized.starts_with('/')
         || parts
             .iter()
-            .enumerate()
-            .any(|(index, part)| part == "." || part == ".." || (index == 0 && part.contains(':')))
+            .any(|part| part == "." || part == ".." || part.contains(':'))
         || path.chars().any(char::is_control);
     if invalid {
         return Err(Error::invalid_request(
@@ -74,7 +81,8 @@ fn conflict_root(remote: &[String], local: &[String]) -> usize {
 }
 
 pub fn group_case_errors(messages: &[String]) -> Vec<CaseConflictGroup> {
-    let mut groups: Vec<CaseConflictGroup> = Vec::new();
+    let mut groups = HashMap::<String, CaseConflictGroup>::new();
+    let mut seen = HashSet::new();
     for message in messages {
         let Some((remote, local)) = parse_case_conflict(message) else {
             continue;
@@ -89,21 +97,21 @@ pub fn group_case_errors(messages: &[String]) -> Vec<CaseConflictGroup> {
         let remote_root = display_parts(&remote_parts[..root_len.min(remote_parts.len())]);
         let local_root = display_parts(&local_parts[..root_len.min(local_parts.len())]);
         let key = remote_root.to_lowercase();
-        if let Some(group) = groups.iter_mut().find(|group| group.key == key) {
-            group.error_count += 1;
-            if !group.affected_paths.contains(&remote) {
-                group.affected_paths.push(remote);
-            }
-        } else {
-            groups.push(CaseConflictGroup {
+        let group = groups
+            .entry(key.clone())
+            .or_insert_with(|| CaseConflictGroup {
                 key,
                 remote_path: remote_root,
                 local_path: local_root,
-                affected_paths: vec![remote],
-                error_count: 1,
+                affected_paths: Vec::new(),
+                error_count: 0,
             });
+        group.error_count += 1;
+        if seen.insert(remote.clone()) {
+            group.affected_paths.push(remote);
         }
     }
+    let mut groups: Vec<_> = groups.into_values().collect();
     groups.sort_by(|a, b| a.remote_path.cmp(&b.remote_path));
     groups
 }
@@ -112,12 +120,18 @@ pub async fn conflicts_for_folder(
     client: &SyncthingClient,
     folder_id: &str,
 ) -> Result<Vec<CaseConflictGroup>> {
-    let errors = client.folder_errors(folder_id).await?;
-    let messages = errors
-        .errors
-        .iter()
-        .map(|entry| format!("{}: {}", entry.path, entry.error))
-        .collect::<Vec<_>>();
+    let mut messages = Vec::new();
+    for page in 1.. {
+        let errors = client.error_page(folder_id, page, 500).await?;
+        let count = errors.errors.len();
+        messages.extend(errors.errors.into_iter().map(|entry| entry.error));
+        if count == 0 || count < errors.perpage as usize {
+            break;
+        }
+        if errors.page != page || errors.perpage == 0 {
+            return Err(Error::internal("Unexpected folder error pagination."));
+        }
+    }
     Ok(group_case_errors(&messages))
 }
 
@@ -147,12 +161,7 @@ fn same_filesystem_object(a: &Path, b: &Path) -> bool {
     }
 }
 
-pub async fn resolve_case_conflict(
-    client: &SyncthingClient,
-    folder_id: &str,
-    remote_path: &str,
-    local_path: &str,
-) -> Result<CaseResolution> {
+fn rename_item(root: &Path, remote_path: &str, local_path: &str) -> Result<()> {
     let remote_parts = normalized_parts(remote_path)?;
     let local_parts = normalized_parts(local_path)?;
     if remote_parts.len() != local_parts.len()
@@ -169,14 +178,22 @@ pub async fn resolve_case_conflict(
         return Err(Error::invalid_request("Those names already match."));
     }
 
-    let root = PathBuf::from(client.folder_path(folder_id).await?);
-    if !root.is_absolute() {
+    if remote_parts[..remote_parts.len() - 1] != local_parts[..local_parts.len() - 1] {
         return Err(Error::invalid_request(
-            "The Syncthing folder path is not absolute.",
+            "Fix the parent directory casing first.",
         ));
     }
-    let remote_abs = join_parts(&root, &remote_parts);
-    let local_abs = join_parts(&root, &local_parts);
+    let mut parent = root.to_path_buf();
+    for part in &local_parts[..local_parts.len() - 1] {
+        parent.push(part);
+        if !fs::symlink_metadata(&parent)?.is_dir() {
+            return Err(Error::invalid_request(
+                "Cannot rename through a linked or missing directory.",
+            ));
+        }
+    }
+    let remote_abs = join_parts(root, &remote_parts);
+    let local_abs = join_parts(root, &local_parts);
 
     fs::symlink_metadata(&local_abs).map_err(|error| {
         Error::not_found(format!(
@@ -211,17 +228,52 @@ pub async fn resolve_case_conflict(
         });
     }
 
-    let rescan_warning = client.scan(Some(folder_id)).await.err().map(|error| {
-        format!(
-            "The rename succeeded, but Syncthing could not be asked to rescan: {}",
-            error.message
-        )
-    });
-    Ok(CaseResolution {
-        renamed_from: local_path.to_string(),
-        renamed_to: remote_path.to_string(),
-        rescan_warning,
-    })
+    Ok(())
+}
+
+fn rename_batch(root: &Path, items: Vec<CaseRename>) -> CaseResolution {
+    let mut result = CaseResolution {
+        renamed: 0,
+        failures: Vec::new(),
+        rescan_warning: None,
+    };
+    let mut seen = HashSet::new();
+    for item in items {
+        if !seen.insert((item.local_path.clone(), item.remote_path.clone())) {
+            continue;
+        }
+        match rename_item(root, &item.remote_path, &item.local_path) {
+            Ok(()) => result.renamed += 1,
+            Err(error) => result
+                .failures
+                .push(format!("{} — {}", item.local_path, error.message)),
+        }
+    }
+    result
+}
+
+pub async fn resolve_case_conflicts(
+    client: &SyncthingClient,
+    folder_id: &str,
+    items: Vec<CaseRename>,
+) -> Result<CaseResolution> {
+    let root = PathBuf::from(client.folder_path(folder_id).await?);
+    if !root.is_absolute() {
+        return Err(Error::invalid_request(
+            "The Syncthing folder path is not absolute.",
+        ));
+    }
+    let mut result = tokio::task::spawn_blocking(move || rename_batch(&root, items))
+        .await
+        .map_err(|error| Error::internal(format!("Rename worker stopped: {error}")))?;
+    if result.renamed > 0 {
+        result.rescan_warning = client
+            .scan(Some(folder_id))
+            .await
+            .err()
+            .map(|error| format!("Could not rescan the folder. {}", error.message));
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -247,6 +299,40 @@ mod tests {
             normalized_parts(&parsed.0).unwrap(),
             vec!["Photos", "Cats", "One.jpg"]
         );
+    }
+
+    #[test]
+    fn batch_continues_after_failures_and_deduplicates_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("one"), "first").unwrap();
+        fs::create_dir(root.join("two")).unwrap();
+        fs::write(root.join("two/item"), "second").unwrap();
+        let items = [
+            ("one", "One"),
+            ("one", "One"),
+            ("missing", "Missing"),
+            ("two", "other"),
+            ("two", "Two"),
+            ("../bad", "../Bad"),
+        ]
+        .into_iter()
+        .map(|(local, remote)| CaseRename {
+            local_path: local.into(),
+            remote_path: remote.into(),
+        })
+        .collect();
+        let result = rename_batch(root, items);
+        assert_eq!(result.renamed, 2, "{:?}", result.failures);
+        assert_eq!(result.failures.len(), 3);
+        assert_eq!(fs::read_to_string(root.join("One")).unwrap(), "first");
+        assert_eq!(fs::read_to_string(root.join("Two/item")).unwrap(), "second");
+        let names: Vec<_> = fs::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(&"One".into()) && names.contains(&"Two".into()));
     }
 
     #[test]
