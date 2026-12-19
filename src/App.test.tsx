@@ -1,8 +1,14 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from './App';
 
-afterEach(cleanup);
+import { api } from './lib/ipc';
+import type { CaseResolution } from './types';
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe('browser shell fixture', () => {
   it('renders the dashboard demo state outside Tauri', async () => {
@@ -83,6 +89,35 @@ describe('browser shell fixture', () => {
     expect(screen.getByText(/accept shared folder/i)).toBeInTheDocument();
     expect(screen.getByDisplayValue('unraid-media')).toBeInTheDocument();
     expect(screen.getByText(/a calm setup, in four steps/i)).toBeInTheDocument();
+  });
+
+  it('keeps one case batch running across views and reports partial failures', async () => {
+    const items = ['cats', 'dogs'].map((localPath) => ({ localPath, remotePath: localPath.toUpperCase() }));
+    const conflicts = vi.spyOn(api, 'caseConflicts').mockResolvedValue(
+      items.map(item => ({ ...item, key: item.localPath, errorCount: 2, affectedPaths: [] })),
+    );
+    let finish!: (result: CaseResolution) => void;
+    const run = vi.spyOn(api, 'resolveCaseConflicts').mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    render(<App />);
+    const openFolder = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /^folders$/i }));
+      fireEvent.click(screen.getAllByRole('button', { name: /^details$/i })[0]);
+    };
+    await openFolder();
+    fireEvent.click(await screen.findByRole('button', { name: /match all 2 remote names/i }));
+    expect(run).toHaveBeenCalledWith('family-photos', items);
+    fireEvent.click(screen.getByRole('tab', { name: 'Files' }));
+    fireEvent.click(screen.getByRole('button', { name: /^dashboard$/i }));
+    expect(screen.getByText(/matching 2 local names in the background/i)).toBeInTheDocument();
+    await openFolder();
+    expect(await screen.findByRole('button', { name: /match all 2 remote names/i })).toBeDisabled();
+    conflicts.mockResolvedValue([]);
+    finish({ renamed: 1, failures: ['dogs is locked'], rescanWarning: 'Rescan unavailable' });
+    expect(await screen.findByText(/renamed 1 of 2/i)).toBeInTheDocument();
+    expect(screen.getByText('dogs is locked')).toBeInTheDocument();
+    expect(screen.getByText('Rescan unavailable')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/match all 2/i)).toBeNull());
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
   it('opens folder detail with friendly case-conflict resolution and file browsing', async () => {

@@ -1,7 +1,7 @@
 use serde::Serialize;
 use tauri::State;
 
-use crate::casefix::{CaseConflictGroup, CaseResolution};
+use crate::casefix::{CaseConflictGroup, CaseRename, CaseResolution};
 use crate::daemon::{ActivityItem, DaemonStatus, LogLine};
 use crate::error::Error;
 use crate::release::EngineStatus;
@@ -197,17 +197,15 @@ pub async fn case_conflicts(
 }
 
 #[tauri::command]
-pub async fn resolve_case_conflict(
+pub async fn resolve_case_conflicts(
     folder_id: String,
-    remote_path: String,
-    local_path: String,
+    items: Vec<CaseRename>,
     state: State<'_, AppState>,
 ) -> CommandResult<CaseResolution> {
     let client = state.daemon.client().map_err(command_error)?;
-    let result =
-        crate::casefix::resolve_case_conflict(&client, &folder_id, &remote_path, &local_path)
-            .await
-            .map_err(command_error)?;
+    let result = crate::casefix::resolve_case_conflicts(&client, &folder_id, items)
+        .await
+        .map_err(command_error)?;
     let _ = state.daemon.refresh_sync().await;
     Ok(result)
 }

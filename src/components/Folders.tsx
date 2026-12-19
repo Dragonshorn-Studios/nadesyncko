@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { Check, ChevronRight, CircleAlert, CircleCheck, CloudDownload, File, Folder, FolderPlus, FolderSync, History, ListTree, Pause, Play, RefreshCcw, ScanSearch, Share2, Sparkles, Trash2, TriangleAlert } from 'lucide-react';
 import { api, isTauri } from '../lib/ipc';
@@ -98,17 +98,12 @@ function CasedPath({ text, other }: { text: string; other: string }) {
   return <code className="case-path">{[...text].map((char, index) => <span key={index} className={char !== other[index] ? 'case-diff' : ''}>{char}</span>)}</code>;
 }
 
-function CaseConflictCard({ folder, conflict, reload, onError }: { folder: FolderView; conflict: CaseConflictGroup; reload: () => Promise<void>; onError: (message: string) => void }) {
-  const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState<string | null>(null);
-  const resolve = async () => {
-    setBusy(true); setDone(null);
-    try {
-      const result = await api.resolveCaseConflict(folder.id, conflict.remotePath, conflict.localPath);
-      setDone(result.rescanWarning ?? `Renamed to ${result.renamedTo} and asked Syncthing to rescan.`);
-      await reload();
-    } catch (error) { onError(errorText(error)); } finally { setBusy(false); }
-  };
+type RenameProps = {
+  renaming: string | null;
+  startRename: (folder: FolderView, groups: CaseConflictGroup[]) => void;
+};
+
+function CaseConflictCard({ conflict, disabled, resolve }: { conflict: CaseConflictGroup; disabled: boolean; resolve: () => void }) {
   return <div className="case-conflict-card">
     <div className="case-conflict-head"><Sparkles size={15} /><div><strong>Name casing conflict</strong><span>{conflict.errorCount} cascading error{conflict.errorCount === 1 ? '' : 's'} grouped at this root</span></div></div>
     <div className="case-comparison">
@@ -116,8 +111,7 @@ function CaseConflictCard({ folder, conflict, reload, onError }: { folder: Folde
       <div><span>Local name</span><CasedPath text={conflict.localPath} other={conflict.remotePath} /></div>
     </div>
     <p className="subtle small-copy">Nadesyncko will rename the local item through a temporary intermediate name, after checking that no different file or directory would be overwritten or merged.</p>
-    {done && <div className="inline-success"><CircleCheck size={14} />{done}</div>}
-    <button type="button" className="primary-button small" disabled={busy || Boolean(done)} onClick={() => void resolve()}>{busy ? 'Renaming safely…' : 'Match remote name'}</button>
+    <button type="button" className="primary-button small" disabled={disabled} onClick={resolve}>Match remote name</button>
   </div>;
 }
 
@@ -160,16 +154,20 @@ function eventSummary(event: SyncthingEvent) {
   return event.type.replace(/([a-z])([A-Z])/g, '$1 $2');
 }
 
-function FolderDetail({ folder, sync, refresh, onBack, onError }: { folder: FolderView; sync: SyncSnapshot; refresh: () => Promise<void>; onBack: () => void; onError: (message: string) => void }) {
+function FolderDetail({ folder, sync, refresh, onBack, onError, renaming, startRename }: RenameProps & { folder: FolderView; sync: SyncSnapshot; refresh: () => Promise<void>; onBack: () => void; onError: (message: string) => void }) {
   const [tab, setTab] = useState<'overview' | 'files' | 'syncing' | 'activity'>('overview');
   const [need, setNeed] = useState<FolderNeed | null>(null);
   const [errors, setErrors] = useState<FolderErrors | null>(null);
   const [events, setEvents] = useState<SyncthingEvent[]>([]);
+  const [reviewing, setReviewing] = useState(false);
   const [conflicts, setConflicts] = useState<CaseConflictGroup[]>([]);
   const [loading, setLoading] = useState(true);
+  const detailRequest = useRef(0);
   const loadDetails = async () => {
+    const request = ++detailRequest.current;
     setLoading(true);
     const [needResult, errorsResult, eventsResult, conflictsResult] = await Promise.allSettled([api.folderNeed(folder.id), api.folderErrors(folder.id), api.folderEvents(folder.id), api.caseConflicts(folder.id)]);
+    if (request !== detailRequest.current) return;
     if (needResult.status === 'fulfilled') setNeed(needResult.value);
     if (errorsResult.status === 'fulfilled') setErrors(errorsResult.value);
     if (eventsResult.status === 'fulfilled') setEvents([...eventsResult.value].reverse());
@@ -178,7 +176,13 @@ function FolderDetail({ folder, sync, refresh, onBack, onError }: { folder: Fold
     if (failure?.status === 'rejected') onError(errorText(failure.reason));
     setLoading(false);
   };
-  useEffect(() => { void loadDetails(); }, [folder.id]);
+  const running = renaming === folder.id;
+  useEffect(() => {
+    void loadDetails();
+    return () => { detailRequest.current++; };
+  }, [folder.id, running]);
+  const cards = (conflicts.length === 1 || reviewing) && conflicts.map((conflict) => <CaseConflictCard key={conflict.key} conflict={conflict}
+    disabled={!!renaming || loading} resolve={() => startRename(folder, [conflict])} />);
   const act = async (action: () => Promise<unknown>) => {
     try { await action(); await Promise.all([refresh(), loadDetails()]); } catch (error) { onError(errorText(error)); }
   };
@@ -193,8 +197,14 @@ function FolderDetail({ folder, sync, refresh, onBack, onError }: { folder: Fold
     {loading && <div className="quiet-line">Loading folder detail…</div>}
     {tab === 'overview' && <div className="detail-overview-grid">
       <section className="panel"><div className="panel-title-row"><div><p className="eyebrow">health</p><h2>What needs attention</h2></div></div>
-        {!conflicts.length && !visibleErrors.length && <div className="success-empty"><CircleCheck size={18} />Nothing is failing in this folder.</div>}
-        {conflicts.map((conflict) => <CaseConflictCard key={conflict.key} folder={folder} conflict={conflict} reload={loadDetails} onError={onError} />)}
+        {!loading && !running && !conflicts.length && !visibleErrors.length && <div className="success-empty"><CircleCheck size={18} />Nothing is failing in this folder.</div>}
+        {conflicts.length > 1 ? <div className="case-conflict-card">
+          <strong>{conflicts.length} name casing conflicts</strong>
+          <span className="subtle small-copy">Rename local files and folders to match remote casing, then rescan once. You can switch tabs while this runs.</span>
+          <button type="button" className="primary-button small" disabled={!!renaming || loading}
+            onClick={() => startRename(folder, conflicts)}>Match all {conflicts.length} remote names</button>
+          <details onToggle={(event) => setReviewing(event.currentTarget.open)}><summary>Review individual renames</summary>{cards}</details>
+        </div> : cards}
         {visibleErrors.map((entry) => <div className="failure-card" key={`${entry.path}-${entry.error}`}><CircleAlert size={15} /><div><strong>{entry.path || 'Folder root'}</strong><span>{entry.error}</span></div></div>)}
       </section>
       <section className="panel"><div className="panel-title-row"><div><p className="eyebrow">shape</p><h2>Folder facts</h2></div></div><div className="detail-grid"><span>Folder ID</span><strong>{folder.id}</strong><span>Type</span><strong>{folderTypeLabel(folder.folderType)}</strong><span>Shared with</span><strong>{sharedNames.join(', ') || 'No remote devices'}</strong><span>Size</span><strong>{formatBytes(folder.globalBytes)}</strong><span>Files</span><strong>{folder.globalFiles.toLocaleString()}</strong><span>Last scan</span><strong>{formatDateTime(folder.lastScan)}</strong></div></section>
@@ -205,7 +215,7 @@ function FolderDetail({ folder, sync, refresh, onBack, onError }: { folder: Fold
   </div>;
 }
 
-export function Folders({ sync, refresh, onError }: { sync: SyncSnapshot; refresh: () => Promise<void>; onError: (message: string) => void }) {
+export function Folders({ sync, refresh, onError, renaming, startRename }: RenameProps & { sync: SyncSnapshot; refresh: () => Promise<void>; onError: (message: string) => void }) {
   const [adding, setAdding] = useState<AddFolderPreset | null>(null);
   const [removing, setRemoving] = useState<FolderView | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -218,7 +228,7 @@ export function Folders({ sync, refresh, onError }: { sync: SyncSnapshot; refres
     setBusyRemove(true);
     try { await api.removeFolder(removing.id); await refresh(); setRemoving(null); setSelectedId(null); } catch (error) { onError(errorText(error)); } finally { setBusyRemove(false); }
   };
-  if (selected) return <><FolderDetail folder={selected} sync={sync} refresh={refresh} onBack={() => setSelectedId(null)} onError={onError} />{removing && <ConfirmDialog title="Remove folder from Syncthing?" danger busy={busyRemove} confirmLabel="Remove configuration" message={<span><strong>{removing.label}</strong> will stop synchronizing. The folder and all files at <code>{removing.path}</code> remain untouched.</span>} onCancel={() => setRemoving(null)} onConfirm={() => void remove()} />}</>;
+  if (selected) return <><FolderDetail renaming={renaming} startRename={startRename} folder={selected} sync={sync} refresh={refresh} onBack={() => setSelectedId(null)} onError={onError} />{removing && <ConfirmDialog title="Remove folder from Syncthing?" danger busy={busyRemove} confirmLabel="Remove configuration" message={<span><strong>{removing.label}</strong> will stop synchronizing. The folder and all files at <code>{removing.path}</code> remain untouched.</span>} onCancel={() => setRemoving(null)} onConfirm={() => void remove()} />}</>;
   return <div className="page-fade">
     <header className="page-header"><div><p className="eyebrow">shared places</p><h1>Folders</h1><p className="subtle">Synchronized roots, health, sharing, file browsing and resolution tools. Removal changes configuration only — files stay on disk.</p></div><button type="button" className="primary-button" disabled={!sync.online} onClick={() => setAdding({})}><FolderPlus size={15} />Add folder</button></header>
     {pendingFolders.length > 0 && <section className="panel pending-panel"><div className="panel-title-row"><div><p className="eyebrow">shared with you</p><h2>Folder invitations</h2></div><RefreshCcw size={15} className="muted-icon" /></div>{pendingFolders.map(([folderId, pending]) => Object.entries(pending.offeredBy).map(([deviceId, offer]) => <div className="pending-row" key={`${folderId}-${deviceId}`}><div><strong>{offer.label || folderId}</strong><span>Offered by {sync.devices.find((device) => device.deviceId === deviceId)?.name || shortDeviceId(deviceId)} · {formatDateTime(offer.time)}</span></div><button type="button" className="primary-button small" onClick={() => setAdding({ id: folderId, label: offer.label || folderId, deviceIds: [deviceId] })}>Accept…</button></div>))}</section>}

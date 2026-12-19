@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { api, isTauri } from './lib/ipc';
 import { errorText } from './lib/format';
-import type { ActivityItem, Bootstrap, DaemonStatus, EngineStatus, LogLine, ReleaseProgress, Settings, SyncSnapshot, UpdateInfo, UpdateProgress, View } from './types';
+import type { ActivityItem, Bootstrap, CaseConflictGroup, CaseResolution, FolderView, DaemonStatus, EngineStatus, LogLine, ReleaseProgress, Settings, SyncSnapshot, UpdateInfo, UpdateProgress, View } from './types';
 import { Titlebar } from './components/Titlebar';
 import { Sidebar } from './components/Sidebar';
 import { Dashboard } from './components/Dashboard';
@@ -24,6 +24,7 @@ export function App() {
   const [view, setView] = useState<View>('dashboard');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [rename, setRename] = useState<{ folder: FolderView; count: number; result?: CaseResolution } | null>(null);
   const [busy, setBusy] = useState('');
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
@@ -111,6 +112,21 @@ export function App() {
     } finally { setBusy(''); }
   }, [refresh]);
 
+  const startRename = async (folder: FolderView, groups: CaseConflictGroup[]) => {
+    if (rename && !rename.result) return;
+    const job = { folder, count: groups.length };
+    setRename(job);
+    try {
+      const items = groups.map(({ remotePath, localPath }) => ({ remotePath, localPath }));
+      const result = await api.resolveCaseConflicts(folder.id, items);
+      setRename({ ...job, result });
+      await refresh();
+    } catch (reason) {
+      setRename(null);
+      setError(errorText(reason));
+    }
+  };
+
   if (loading || !settings || !engine || !daemon || !sync) {
     return <div className="window-frame"><Titlebar daemon={daemon} /><main className="loading-screen"><img src="/brand/nadesyncko-mark.png" alt="" /><span>Braiding the first threads…</span></main></div>;
   }
@@ -121,8 +137,21 @@ export function App() {
       <Sidebar view={view} onNavigate={setView} daemon={daemon} busy={Boolean(busy)} onStart={() => void daemonAction('start')} onStop={() => void daemonAction('stop')} onRestart={() => void daemonAction('restart')} />
       <main className="main-panel">
         {error && <button type="button" className="error-banner dismissible" onClick={() => setError('')} title="Dismiss error">{error}</button>}
+        {rename && <section className="panel" role="status">
+          <div className="panel-title-row">
+            <strong>{rename.folder.label} · {rename.result
+              ? `Renamed ${rename.result.renamed} of ${rename.count} local names`
+              : `Matching ${rename.count} local name${rename.count === 1 ? '' : 's'} in the background…`}</strong>
+            {rename.result && <button className="ghost-button small" onClick={() => setRename(null)}>Dismiss</button>}
+          </div>
+          {rename.result?.rescanWarning && <p className="inline-warning">{rename.result.rescanWarning}</p>}
+          {!!rename.result?.failures.length && <details>
+            <summary>{rename.result.failures.length} failed · Show details</summary>
+            {rename.result.failures.map((error, index) => <p className="failure-card" key={index}>{error}</p>)}
+          </details>}
+        </section>}
         {view === 'dashboard' && <Dashboard engine={engine} daemon={daemon} sync={sync} releaseProgress={releaseProgress} refresh={refresh} onError={setError} />}
-        {view === 'folders' && <Folders sync={sync} refresh={refresh} onError={setError} />}
+        {view === 'folders' && <Folders renaming={rename && !rename.result ? rename.folder.id : null} startRename={startRename} sync={sync} refresh={refresh} onError={setError} />}
         {view === 'transfers' && <Transfers sync={sync} />}
         {view === 'devices' && <Devices sync={sync} refresh={refresh} onError={setError} />}
         {view === 'activity' && <Activity activity={activity} logs={logs} />}
