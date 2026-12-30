@@ -116,7 +116,7 @@ function CaseConflictCard({ conflict, disabled, resolve }: { conflict: CaseConfl
 }
 
 function NeedList({ title, files, tone }: { title: string; files: { name: string; size: number; modified: string }[]; tone: string }) {
-  return <section className="need-section"><h3>{title}</h3>{!files.length && <div className="quiet-line">Nothing here right now.</div>}{files.map((file) => <div className={`need-row ${tone}`} key={`${title}-${file.name}`}><File size={14} /><div><strong>{file.name}</strong><span>{formatDateTime(file.modified)}</span></div><b>{formatBytes(file.size)}</b></div>)}</section>;
+  return <section className="need-section"><h3>{title}</h3>{!files.length && <div className="quiet-line">Nothing here right now.</div>}{files.map((file) => <div className={`need-row ${tone}`} key={`${title}-${file.name}`}><File size={14} /><div><strong title={file.name}>{file.name}</strong><span>{formatDateTime(file.modified)}</span></div><b>{formatBytes(file.size)}</b></div>)}</section>;
 }
 
 function FileBrowser({ folder }: { folder: FolderView }) {
@@ -139,7 +139,7 @@ function FileBrowser({ folder }: { folder: FolderView }) {
     {!loading && !error && !entries.length && <EmptyState icon={<Folder size={22} />} title="No indexed entries">Syncthing has not indexed entries at this path yet.</EmptyState>}
     <div className="file-list">{entries.map((entry) => {
       const directory = entry.type.includes('DIRECTORY');
-      return <button type="button" className="file-row" key={entry.name} disabled={!directory} onClick={() => directory && setPrefix(join(entry.name))}>{directory ? <Folder size={15} /> : <File size={15} />}<div><strong>{entry.name}</strong><span>{formatDateTime(entry.modTime)}</span></div><b>{directory ? 'folder' : formatBytes(entry.size)}</b>{directory && <ChevronRight size={14} />}</button>;
+      return <button type="button" className="file-row" key={entry.name} disabled={!directory} onClick={() => directory && setPrefix(join(entry.name))}>{directory ? <Folder size={15} /> : <File size={15} />}<div><strong title={entry.name}>{entry.name}</strong><span>{formatDateTime(entry.modTime)}</span></div><b>{directory ? 'folder' : formatBytes(entry.size)}</b>{directory && <ChevronRight size={14} />}</button>;
     })}</div>
   </div>;
 }

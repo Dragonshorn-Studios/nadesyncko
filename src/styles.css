@@ -388,6 +388,8 @@ textarea { resize: vertical; font-family: var(--font-mono); font-size: 12px; }
 .need-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; margin-top: 16px; }
 .need-section { min-width: 0; border: 1px solid rgba(88,72,109,.72); border-radius: var(--radius-sm); background: rgba(16,12,23,.32); padding: 10px; }
 .need-row { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid rgba(60,48,76,.55); }
+.need-row > div, .file-row > div, .activity-row > div, .failure-card > div { min-width: 0; }
+.activity-row strong, .failure-card { overflow-wrap: anywhere; }
 .need-row strong, .need-row span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .need-row span { color: var(--muted); font-size: 10.5px; }
 .need-row b { font-size: 11px; color: var(--text-soft); }
@@ -448,10 +450,10 @@ textarea { resize: vertical; font-family: var(--font-mono); font-size: 12px; }
 .transfer-kind { width: 31px; height: 31px; display: grid; place-items: center; border-radius: 10px; border: 1px solid var(--line); }
 .transfer-kind.download { color: var(--accent-strong); background: var(--accent-soft); }
 .transfer-kind.upload { color: var(--pink); background: var(--pink-soft); }
-.transfer-main { min-width: 0; display: grid; gap: 7px; }
+.transfer-main { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
 .transfer-title-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 9px; }
 .transfer-title-row strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 12.5px; }
-.transfer-meta { display: flex; flex-wrap: wrap; gap: 5px 9px; color: var(--muted); font-size: 10.5px; }
+.transfer-meta { overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 5px 9px; color: var(--muted); font-size: 10.5px; }
 .transfer-meta span:not(:last-child)::after { content: "·"; margin-left: 9px; color: rgba(155,137,170,.55); }
 .transfer-progress { display: grid; grid-template-columns: minmax(0,1fr) 38px; gap: 8px; align-items: center; color: var(--muted); font-size: 10px; text-align: right; }
 .transfer-peers { margin-top: 14px; }
