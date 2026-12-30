@@ -3,6 +3,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { listen } from '@tauri-apps/api/event';
 import { CloudDownload, FileSearch, RefreshCcw, Save, ShieldCheck } from 'lucide-react';
 import { api, isTauri } from '../lib/ipc';
+import { saveTheme } from '../lib/theme';
 import { errorText, formatBytes } from '../lib/format';
 import type { EngineStatus, ReleaseProgress, Settings, UpdateInfo, UpdateProgress } from '../types';
 import { ProgressBar, StatusPill, Toggle } from './ui';
@@ -71,6 +72,17 @@ export function SettingsPanel({ settings, engine, releaseProgress, onSaved, refr
       <section className="panel settings-panel">
         <div className="panel-title-row"><div><p className="eyebrow">behavior</p><h2>Application</h2></div></div>
         <div className="form-grid settings-form">
+          <label>
+            <span>Theme</span>
+            <select defaultValue={document.documentElement.dataset.theme ?? 'dark'} onChange={(event) => {
+              try { saveTheme(event.target.value === 'light' ? 'light' : 'dark'); }
+              catch { onError('Theme applied for this session. Could not save it on this device.'); }
+            }}>
+              <option value="dark">Dark</option>
+              <option value="light">Light</option>
+            </select>
+            <small>Changes immediately and saves on this device.</small>
+          </label>
           <label><span>Loopback GUI/API port</span><input type="number" min={1024} max={65535} value={draft.guiPort} onChange={(event) => setDraft((row) => ({ ...row, guiPort: Number(event.target.value) }))} /><small>Changing the port applies on the next daemon start. If the default port is occupied, Nadesyncko automatically reserves the next free loopback port.</small></label>
           <Toggle checked={draft.autoStart} onChange={(autoStart) => setDraft((row) => ({ ...row, autoStart }))} label="Start Syncthing with Nadesyncko" description="The child process starts after the application shell is ready." />
           <Toggle checked={draft.closeToTray} onChange={(closeToTray) => setDraft((row) => ({ ...row, closeToTray }))} label="Close window to tray" description="Syncthing keeps running while hidden. Quit from the tray to stop it gracefully." />

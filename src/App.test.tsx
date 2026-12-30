@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { applyTheme, loadTheme } from './lib/theme';
 import { App } from './App';
 
 import { api } from './lib/ipc';
@@ -11,6 +12,30 @@ afterEach(() => {
 });
 
 describe('browser shell fixture', () => {
+  it('applies the theme immediately and remembers it across launches', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, value),
+    });
+    try {
+      expect(loadTheme()).toBe('dark');
+      render(<App />);
+      fireEvent.click(await screen.findByRole('button', { name: /^settings$/i }));
+      const select = screen.getByRole('combobox', { name: /theme/i });
+      fireEvent.change(select, { target: { value: 'light' } });
+      expect(document.documentElement.dataset.theme).toBe('light');
+      applyTheme('dark');
+      applyTheme(loadTheme());
+      expect(document.documentElement.dataset.theme).toBe('light');
+      fireEvent.change(select, { target: { value: 'dark' } });
+      expect(loadTheme()).toBe('dark');
+    } finally {
+      vi.unstubAllGlobals();
+      delete document.documentElement.dataset.theme;
+    }
+  });
+
   it('renders the dashboard demo state outside Tauri', async () => {
     render(<App />);
     expect(await screen.findByRole('heading', { name: /your files, braided together/i })).toBeInTheDocument();
