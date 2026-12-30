@@ -105,6 +105,11 @@ pub struct ActivityItem {
     pub at_unix: u64,
 }
 
+struct SyncSession {
+    client: Arc<SyncthingClient>,
+    failed_polls: u8,
+}
+
 pub struct DaemonManager {
     paths: AppPaths,
     settings: Arc<ConfigStore>,
@@ -115,7 +120,7 @@ pub struct DaemonManager {
     activity: RwLock<VecDeque<ActivityItem>>,
     child: Arc<Mutex<Option<Child>>>,
     child_guard: Arc<Mutex<Option<KillOnCloseGuard>>>,
-    client: RwLock<Option<SyncthingClient>>,
+    session: RwLock<Option<SyncSession>>,
     operation: tokio::sync::Mutex<()>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     hooks: RwLock<DaemonHooks>,
@@ -143,7 +148,7 @@ impl DaemonManager {
             activity: RwLock::new(VecDeque::new()),
             child: Arc::new(Mutex::new(None)),
             child_guard: Arc::new(Mutex::new(None)),
-            client: RwLock::new(None),
+            session: RwLock::new(None),
             operation: tokio::sync::Mutex::new(()),
             tasks: Mutex::new(Vec::new()),
             hooks: RwLock::new(DaemonHooks::default()),
@@ -393,7 +398,7 @@ impl DaemonManager {
                     }
                 };
                 if let Some((success, status_text)) = exit {
-                    manager.client.write().expect("client lock").take();
+                    manager.session.write().expect("session lock").take();
                     manager.child_guard.lock().expect("child guard lock").take();
                     let intentional = manager.stopping.load(Ordering::SeqCst);
                     if intentional {
@@ -426,25 +431,61 @@ impl DaemonManager {
         });
     }
 
+    fn apply_snapshot(&self, client: &Arc<SyncthingClient>, result: Result<SyncSnapshot>) {
+        const FAILURE_THRESHOLD: u8 = 3;
+        let (changed, snapshot) = {
+            let mut active = self.session.write().expect("session lock");
+            // Discard requests that finished after a stop or restart.
+            let Some(session) = active.as_mut().filter(|s| Arc::ptr_eq(&s.client, client)) else {
+                return;
+            };
+            let mut status = self.status.write().expect("daemon status lock");
+            if !matches!(status.phase, DaemonPhase::Online | DaemonPhase::Unhealthy) {
+                return;
+            }
+            let previous = status.phase;
+            let snapshot = match result {
+                Ok(snapshot) => {
+                    session.failed_polls = 0;
+                    status.phase = DaemonPhase::Online;
+                    status.last_error = None;
+                    snapshot
+                }
+                Err(error) => {
+                    session.failed_polls = session.failed_polls.saturating_add(1);
+                    if session.failed_polls != FAILURE_THRESHOLD {
+                        return;
+                    }
+                    status.phase = DaemonPhase::Unhealthy;
+                    status.last_error = Some(error.message);
+                    SyncSnapshot::offline()
+                }
+            };
+            *self.sync.write().expect("sync snapshot lock") = snapshot.clone();
+            ((previous != status.phase).then(|| status.clone()), snapshot)
+        };
+        let hooks = self.hooks();
+        if let (Some(status), Some(sink)) = (changed, hooks.daemon) {
+            sink(status);
+        }
+        if let Some(sink) = hooks.sync {
+            sink(snapshot);
+        }
+    }
+
     fn spawn_background_tasks(self: &Arc<Self>, client: SyncthingClient) {
-        *self.client.write().expect("client lock") = Some(client.clone());
+        let client = Arc::new(client);
+        *self.session.write().expect("session lock") = Some(SyncSession {
+            client: client.clone(),
+            failed_polls: 0,
+        });
 
         let poll_manager = Arc::clone(self);
         let poll_client = client.clone();
         self.push_task(tokio::spawn(async move {
             loop {
-                match fetch_snapshot(&poll_client).await {
-                    Ok(snapshot) => poll_manager.set_sync(snapshot),
-                    Err(error) => {
-                        poll_manager.set_status(|state| {
-                            if state.phase == DaemonPhase::Online {
-                                state.phase = DaemonPhase::Unhealthy;
-                                state.last_error = Some(error.message.clone());
-                            }
-                        });
-                        poll_manager.set_sync(SyncSnapshot::offline());
-                    }
-                }
+                let result = fetch_snapshot(&poll_client).await;
+                poll_manager.apply_snapshot(&poll_client, result);
                 tokio::time::sleep(Duration::from_millis(3200)).await;
             }
         }));
@@ -602,7 +643,7 @@ impl DaemonManager {
 
         self.stopping.store(true, Ordering::SeqCst);
         self.set_status(|state| state.phase = DaemonPhase::Stopping);
-        let client = self.client.read().expect("client lock").clone();
+        let client = self.session_client().ok();
         if let Some(client) = client {
             let _ = tokio::time::timeout(Duration::from_millis(2600), client.shutdown()).await;
         }
@@ -621,7 +662,7 @@ impl DaemonManager {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
         self.abort_tasks();
-        self.client.write().expect("client lock").take();
+        self.session.write().expect("session lock").take();
         self.set_sync(SyncSnapshot::offline());
         self.set_status(|state| {
             state.phase = DaemonPhase::Stopped;
@@ -639,22 +680,22 @@ impl DaemonManager {
     }
 
     pub async fn refresh_sync(&self) -> Result<SyncSnapshot> {
-        let client = self
-            .client
-            .read()
-            .expect("client lock")
-            .clone()
-            .ok_or_else(|| Error::unavailable("Syncthing is not online."))?;
+        let client = self.session_client()?;
         let snapshot = fetch_snapshot(&client).await?;
-        self.set_sync(snapshot.clone());
+        self.apply_snapshot(&client, Ok(snapshot.clone()));
         Ok(snapshot)
     }
 
     pub fn client(&self) -> Result<SyncthingClient> {
-        self.client
+        self.session_client().map(|client| (*client).clone())
+    }
+
+    fn session_client(&self) -> Result<Arc<SyncthingClient>> {
+        self.session
             .read()
-            .expect("client lock")
-            .clone()
+            .expect("session lock")
+            .as_ref()
+            .map(|session| session.client.clone())
             .ok_or_else(|| Error::unavailable("Syncthing is not online."))
     }
 }
@@ -689,6 +730,83 @@ mod tests {
         let release = Arc::new(ReleaseManager::new(paths.clone()).unwrap());
         let manager = DaemonManager::new(paths, settings, release);
         assert_eq!(manager.read_api_key().unwrap(), "abc123");
+    }
+
+    fn online_manager(dir: &tempfile::TempDir) -> (DaemonManager, Arc<SyncthingClient>) {
+        let paths = AppPaths {
+            roaming: dir.path().join("roaming"),
+            local: dir.path().join("local"),
+        };
+        let settings = Arc::new(ConfigStore::load(&paths).unwrap());
+        let release = Arc::new(ReleaseManager::new(paths.clone()).unwrap());
+        let manager = DaemonManager::new(paths, settings, release);
+        let client = Arc::new(SyncthingClient::new(18384, "fixture").unwrap());
+        *manager.session.write().unwrap() = Some(SyncSession {
+            client: client.clone(),
+            failed_polls: 0,
+        });
+        manager.set_status(|status| status.phase = DaemonPhase::Online);
+        (manager, client)
+    }
+
+    #[test]
+    fn transient_failures_keep_data_and_recovery_clears_the_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, client) = online_manager(&dir);
+        let phases = Arc::new(Mutex::new(Vec::new()));
+        let seen = phases.clone();
+        manager.set_hooks(DaemonHooks {
+            daemon: Some(Arc::new(move |status| {
+                seen.lock().unwrap().push(status.phase)
+            })),
+            ..Default::default()
+        });
+        let mut snapshot = SyncSnapshot::offline();
+        snapshot.online = true;
+        snapshot.total_in_bytes = 123;
+        for _ in 0..2 {
+            manager.apply_snapshot(&client, Ok(snapshot.clone()));
+            for _ in 0..2 {
+                manager.apply_snapshot(&client, Err(Error::unavailable("timeout")));
+                assert_eq!(manager.status().phase, DaemonPhase::Online);
+                assert_eq!(manager.sync_snapshot().total_in_bytes, 123);
+            }
+        }
+        manager.apply_snapshot(&client, Err(Error::unavailable("timeout")));
+        assert_eq!(manager.status().phase, DaemonPhase::Unhealthy);
+        assert_eq!(manager.status().last_error.as_deref(), Some("timeout"));
+        assert!(!manager.sync_snapshot().online);
+        manager.apply_snapshot(&client, Err(Error::unavailable("timeout")));
+        manager.apply_snapshot(&client, Ok(snapshot));
+        assert!(manager.status().last_error.is_none());
+        assert!(manager.sync_snapshot().online);
+        assert_eq!(
+            *phases.lock().unwrap(),
+            [DaemonPhase::Unhealthy, DaemonPhase::Online]
+        );
+    }
+
+    #[test]
+    fn late_refresh_cannot_revive_a_stopped_or_replaced_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manager, client) = online_manager(&dir);
+        let mut snapshot = SyncSnapshot::offline();
+        snapshot.online = true;
+        for phase in [
+            DaemonPhase::Stopping,
+            DaemonPhase::Stopped,
+            DaemonPhase::Exited,
+        ] {
+            manager.set_status(|status| status.phase = phase);
+            manager.apply_snapshot(&client, Ok(snapshot.clone()));
+            assert_eq!(manager.status().phase, phase);
+            assert!(!manager.sync_snapshot().online);
+        }
+        manager.set_status(|status| status.phase = DaemonPhase::Unhealthy);
+        let previous = Arc::new((*client).clone());
+        manager.apply_snapshot(&previous, Ok(snapshot));
+        assert_eq!(manager.status().phase, DaemonPhase::Unhealthy);
+        assert!(!manager.sync_snapshot().online);
     }
 
     #[test]
