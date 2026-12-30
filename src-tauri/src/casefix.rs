@@ -231,7 +231,8 @@ fn rename_item(root: &Path, remote_path: &str, local_path: &str) -> Result<()> {
     Ok(())
 }
 
-fn rename_batch(root: &Path, items: Vec<CaseRename>) -> CaseResolution {
+fn rename_batch(root: &Path, items: Vec<CaseRename>) -> (CaseResolution, Vec<String>) {
+    let mut scan_paths = Vec::new();
     let mut result = CaseResolution {
         renamed: 0,
         failures: Vec::new(),
@@ -243,13 +244,18 @@ fn rename_batch(root: &Path, items: Vec<CaseRename>) -> CaseResolution {
             continue;
         }
         match rename_item(root, &item.remote_path, &item.local_path) {
-            Ok(()) => result.renamed += 1,
+            Ok(()) => {
+                result.renamed += 1;
+                // Syncthing needs both the disappearance and the new spelling.
+                scan_paths.push(item.local_path);
+                scan_paths.push(item.remote_path);
+            }
             Err(error) => result
                 .failures
                 .push(format!("{} — {}", item.local_path, error.message)),
         }
     }
-    result
+    (result, scan_paths)
 }
 
 pub async fn resolve_case_conflicts(
@@ -263,15 +269,15 @@ pub async fn resolve_case_conflicts(
             "The Syncthing folder path is not absolute.",
         ));
     }
-    let mut result = tokio::task::spawn_blocking(move || rename_batch(&root, items))
+    let (mut result, scan_paths) = tokio::task::spawn_blocking(move || rename_batch(&root, items))
         .await
         .map_err(|error| Error::internal(format!("Rename worker stopped: {error}")))?;
     if result.renamed > 0 {
         result.rescan_warning = client
-            .scan(Some(folder_id))
+            .scan_paths(Some(folder_id), &scan_paths)
             .await
             .err()
-            .map(|error| format!("Could not rescan the folder. {}", error.message));
+            .map(|error| format!("Local renames completed. {}", error.message));
     }
     Ok(result)
 }
@@ -322,7 +328,8 @@ mod tests {
             remote_path: remote.into(),
         })
         .collect();
-        let result = rename_batch(root, items);
+        let (result, paths) = rename_batch(root, items);
+        assert_eq!(paths, ["one", "One", "two", "Two"]);
         assert_eq!(result.renamed, 2, "{:?}", result.failures);
         assert_eq!(result.failures.len(), 3);
         assert_eq!(fs::read_to_string(root.join("One")).unwrap(), "first");

@@ -59,7 +59,10 @@ impl SyncthingClient {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request.send().await?;
+        Self::check_response(request.send().await?).await
+    }
+
+    async fn check_response(response: reqwest::Response) -> Result<reqwest::Response> {
         let status = response.status();
         if status.is_success() {
             return Ok(response);
@@ -187,13 +190,51 @@ impl SyncthingClient {
     }
 
     pub async fn scan(&self, folder: Option<&str>) -> Result<()> {
+        self.scan_paths(folder, &[]).await
+    }
+
+    pub async fn scan_paths(&self, folder: Option<&str>, paths: &[String]) -> Result<()> {
+        // Syncthing waits for the scan to finish before sending response headers.
+        let request = self.scan_request(folder, paths)?;
+        let response = request.send().await.map_err(|error| {
+            if error.is_connect() {
+                Error::unavailable("Could not reach Syncthing. Check that the sync engine is running.")
+            } else if error.is_timeout() {
+                Error::unavailable("Syncthing did not confirm the scan within 10 minutes. It may still be running. Check the folder status before retrying.")
+            } else {
+                Error::unavailable(format!("Could not confirm the scan. {}", error.without_url()))
+            }
+        })?;
+        Self::check_response(response).await.map(|_| ())
+    }
+
+    fn scan_request(
+        &self,
+        folder: Option<&str>,
+        paths: &[String],
+    ) -> Result<reqwest::RequestBuilder> {
+        let mut path = String::from("db/scan");
         if let Some(id) = folder {
             validate_folder_id(id)?;
+            path.push_str(&format!("?folder={id}"));
+            let folder_only = path.len();
+            for sub in paths {
+                path.push_str("&sub=");
+                path.push_str(&query_encode(sub));
+                // Keep one folder scan for very large batches instead of an oversized URL.
+                if path.len() > 64 * 1024 {
+                    path.truncate(folder_only);
+                    break;
+                }
+            }
+        } else if !paths.is_empty() {
+            return Err(Error::invalid_request("Scanning paths requires a folder."));
         }
-        let path = folder
-            .map(|id| format!("db/scan?folder={id}"))
-            .unwrap_or_else(|| "db/scan".into());
-        self.empty(Method::POST, &path).await
+        Ok(self
+            .client
+            .post(self.url(&path))
+            .header("X-API-Key", &self.api_key)
+            .timeout(Duration::from_secs(600)))
     }
 
     pub async fn browse_folder(
@@ -1221,6 +1262,59 @@ pub fn event_summary(event: &SyncthingEvent) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scans_have_a_longer_deadline_and_bound_the_query_size() {
+        let client = SyncthingClient::new(18384, "fixture").unwrap();
+        let paths = ["a & b/猫".into(), "A & B/猫".into()];
+        let request = client
+            .scan_request(Some("photos"), &paths)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(request.method(), Method::POST);
+        assert_eq!(request.timeout(), Some(&Duration::from_secs(600)));
+        assert_eq!(
+            request.url().query(),
+            Some("folder=photos&sub=a%20%26%20b%2F%E7%8C%AB&sub=A%20%26%20B%2F%E7%8C%AB")
+        );
+        assert!(client.scan_request(None, &paths).is_err());
+        assert!(client
+            .scan_request(Some("photos&sub=oops"), &paths)
+            .is_err());
+        let large = vec!["a".repeat(150); 500];
+        let fallback = client
+            .scan_request(Some("photos"), &large)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(fallback.url().query(), Some("folder=photos"));
+        let all = client.scan_request(None, &[]).unwrap().build().unwrap();
+        assert_eq!(all.url().as_str(), "http://127.0.0.1:18384/rest/db/scan");
+    }
+
+    #[tokio::test]
+    async fn delayed_scan_preserves_syncthing_errors_past_the_normal_deadline() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client =
+            SyncthingClient::new(listener.local_addr().unwrap().port(), "fixture").unwrap();
+        client.client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(20))
+            .build()
+            .unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 1024];
+            assert!(socket.read(&mut buf).await.unwrap() > 0);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            socket.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 13\r\n\r\nfolder paused").await.unwrap();
+        });
+        let error = client.scan(Some("photos")).await.unwrap_err();
+        assert!(error.message.contains("folder paused"), "{error}");
+        server.await.unwrap();
+    }
 
     #[test]
     fn validates_folder_ids() {
